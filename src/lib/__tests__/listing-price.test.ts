@@ -484,3 +484,240 @@ Item Level: 82
     expect(estimateListingPrice(a, snap())).toBeUndefined()
   })
 })
+
+describe('estimateListingPrice: plain base market prices', () => {
+  const beltText = (rarity: 'Normal' | 'Magic', ilvl: number, extra = '', name = 'Heavy Belt') =>
+    `Item Class: Belts
+Rarity: ${rarity}
+${name}
+--------
+Requires: Level 70
+--------
+Item Level: ${ilvl}
+--------
+Charm Slots: 1 (implicit)
+--------
++102 to Stun Threshold (implicit)${extra}`
+
+  const bases = { 'Heavy Belt': [{ ilvl: 75, exalts: 4 }, { ilvl: 82, exalts: 40 }] }
+  const withBases = (over: Partial<PriceSnapshot> = {}) => snap({ bases, ...over })
+  const parsed = (text: string) => analyzeItem(parseItemText(text))
+
+  it("prices a normal Heavy Belt from the market with 'market' confidence and a slight undercut", () => {
+    const a = parsed(beltText('Normal', 82))
+    expect(a.item.rarity).toBe('Normal')
+    expect(a.item.baseType).toBe('Heavy Belt')
+    const e = estimateListingPrice(a, withBases())!
+    checkInvariants(e, 200)
+    expect(e.confidence).toBe('market')
+    expect(e.suggestExalts).toBe(38) // 0.95 x 40
+    expect(e.note).toBe('~price 38 exalted')
+    expect(e.lowExalts).toBe(32) // 0.8 x 40
+    expect(e.highExalts).toBe(44) // 1.1 x 40
+    expect(e.basis).toBe('poe.ninja price for a normal Heavy Belt, item level 82+')
+  })
+
+  it('picks the highest price point at or below the item level', () => {
+    const at = (ilvl: number) => estimateListingPrice(parsed(beltText('Normal', ilvl)), withBases())
+    expect(at(86)!.basis).toContain('item level 82+')
+    expect(at(86)!.suggestExalts).toBe(38)
+    expect(at(81)!.basis).toContain('item level 75+')
+    expect(at(81)!.suggestExalts).toBe(4) // 0.95 x 4 = 3.8 -> 4
+    expect(at(75)!.confidence).toBe('market')
+    // below every point: no market price, so the old heuristic path decides
+    const low = at(60)
+    if (low) expect(low.confidence).not.toBe('market')
+  })
+
+  it('does not depend on the order of the price points', () => {
+    const e = estimateListingPrice(parsed(beltText('Normal', 84)), snap({ bases: { 'Heavy Belt': [...bases['Heavy Belt']].reverse() } }))!
+    expect(e.basis).toContain('item level 82+')
+  })
+
+  it('matches the base name case- and apostrophe-insensitively', () => {
+    const e = estimateListingPrice(parsed(beltText('Normal', 82)), snap({ bases: { 'HEAVY BELT': [{ ilvl: 82, exalts: 40 }] } }))!
+    expect(e.confidence).toBe('market')
+    expect(e.basis).toContain('HEAVY BELT')
+    const apos = mkAnalysis({ item: { rarity: 'Normal', baseType: 'Kaom\u2019s Band', itemLevel: 80 } })
+    const e2 = estimateListingPrice(apos, snap({ bases: { "Kaom's Band": [{ ilvl: 1, exalts: 10 }] } }))!
+    expect(e2.confidence).toBe('market')
+    expect(e2.suggestExalts).toBe(10) // 9.5 -> 10
+  })
+
+  it("still lists a normal base with a market price even when the verdict is 'vendor'", () => {
+    const a = { ...parsed(beltText('Normal', 82)), verdict: 'vendor' as const }
+    const e = estimateListingPrice(a, withBases())
+    checkInvariants(e, 200)
+    expect(e!.confidence).toBe('market')
+    // ...but a vendor item without a market price is still not listed
+    expect(estimateListingPrice(a, snap())).toBeUndefined()
+    expect(estimateListingPrice({ ...a, item: { ...a.item, baseType: 'Rawhide Belt' } }, withBases())).toBeUndefined()
+  })
+
+  it('does not use the market path for a corrupted normal base', () => {
+    const a = parsed(beltText('Normal', 82, '\n--------\nCorrupted'))
+    expect(a.item.corrupted).toBe(true)
+    const e = estimateListingPrice(a, withBases())
+    if (a.verdict === 'vendor') expect(e).toBeUndefined()
+    else {
+      expect(e!.confidence).not.toBe('market')
+      expect(e!.basis).not.toContain('poe.ninja')
+    }
+  })
+
+  it('adds a note for quality or sockets without changing the price', () => {
+    const at = (over: Partial<ParsedItem>) =>
+      estimateListingPrice(mkAnalysis({ item: { rarity: 'Normal', baseType: 'Heavy Belt', itemLevel: 82, ...over } }), withBases())!
+    const plain = at({})
+    const q = at({ quality: 20 })
+    const s = at({ sockets: 2 })
+    const lowQ = at({ quality: 10 })
+    expect(q.suggestExalts).toBe(plain.suggestExalts)
+    expect(s.suggestExalts).toBe(plain.suggestExalts)
+    expect(q.notes.some((n) => n.includes('20% quality'))).toBe(true)
+    expect(s.notes.some((n) => n.includes('2 sockets'))).toBe(true)
+    expect(plain.notes.some((n) => /quality|socket/.test(n))).toBe(false)
+    expect(lowQ.notes.some((n) => /quality/.test(n))).toBe(false)
+  })
+
+  it('floors a magic base with junk mods near the base value', () => {
+    const a = parsed(beltText('Magic', 82, '\n--------\n+12 to Strength', 'Heavy Belt of the Brute'))
+    expect(a.item.rarity).toBe('Magic')
+    const junk = { ...a, verdict: 'sell-as-is' as const, score: 5, mods: [mkMod('filler', 'suffix')], item: { ...a.item, baseType: 'Heavy Belt' } }
+    const e = estimateListingPrice(junk, withBases())!
+    checkInvariants(e, 200)
+    expect(e.confidence).toBe('estimate')
+    expect(e.suggestExalts).toBe(32) // 0.8 x 40
+    expect(e.notes.some((n) => n.startsWith('Base alone is worth about 40 exalted'))).toBe(true)
+    expect(e.basis).toContain('Heavy Belt')
+    const noData = estimateListingPrice(junk, snap())!
+    expect(noData.suggestExalts).toBeLessThan(e.suggestExalts)
+  })
+
+  it("lists a junk magic base with a market price even when the verdict is 'vendor'", () => {
+    const a = parsed(beltText('Magic', 82, '\n--------\n+12 to Strength', 'Heavy Belt of the Brute'))
+    const junk = { ...a, verdict: 'vendor' as const, score: 5, mods: [mkMod('filler', 'suffix')], item: { ...a.item, baseType: 'Heavy Belt' } }
+    const e = estimateListingPrice(junk, withBases())!
+    checkInvariants(e, 200)
+    expect(e.suggestExalts).toBe(32)
+    // without base data the vendor verdict still means "don't list"
+    expect(estimateListingPrice(junk, snap())).toBeUndefined()
+    // corrupted magic bases don't get the bypass
+    expect(estimateListingPrice({ ...junk, item: { ...junk.item, corrupted: true } }, withBases())).toBeUndefined()
+  })
+
+  it('does not floor a magic item that has good mods, or a corrupted one', () => {
+    const good = mkAnalysis({ item: { rarity: 'Magic', baseType: 'Heavy Belt', itemLevel: 82 }, score: 5, mods: [mkMod('good', 'prefix', 50)] })
+    expect(estimateListingPrice(good, withBases())).toEqual(estimateListingPrice(good, snap()))
+    const corr = mkAnalysis({ item: { rarity: 'Magic', baseType: 'Heavy Belt', itemLevel: 82, corrupted: true }, score: 5 })
+    expect(estimateListingPrice(corr, withBases())).toEqual(estimateListingPrice(corr, snap()))
+  })
+
+  it('keeps the old behaviour when there is no bases data', () => {
+    for (const rarity of ['Normal', 'Magic'] as const) {
+      for (const score of [0, 10, 40, 70]) {
+        const an = mkAnalysis({ item: { rarity, baseType: 'Heavy Belt', itemLevel: 82 }, score })
+        const e = estimateListingPrice(an, snap())!
+        expect(e.confidence).not.toBe('market')
+        expect(estimateListingPrice(an, snap({ bases: {} }))).toEqual(e)
+        expect(estimateListingPrice(an, snap({ bases: { 'Other Belt': [{ ilvl: 1, exalts: 99 }] } }))).toEqual(e)
+      }
+    }
+  })
+
+  it('ignores invalid price points', () => {
+    const bad = snap({ bases: { 'Heavy Belt': [{ ilvl: 82, exalts: NaN }, { ilvl: NaN, exalts: 30 }, { ilvl: 82, exalts: 0 }] } })
+    const an = mkAnalysis({ item: { rarity: 'Normal', baseType: 'Heavy Belt', itemLevel: 82 }, score: 10 })
+    expect(estimateListingPrice(an, bad)).toEqual(estimateListingPrice(an, snap()))
+  })
+
+  it('uses the lowest point when the item level is unknown', () => {
+    const e = estimateListingPrice(mkAnalysis({ item: { rarity: 'Normal', baseType: 'Heavy Belt', itemLevel: undefined } }), withBases())!
+    expect(e.basis).toContain('item level 75+')
+  })
+
+  it('holds the invariants across a wide market price range', () => {
+    for (const div of [100, 200, 225.9]) {
+      for (let p = 0.01; p < 100_000; p *= 1.37) {
+        const prices = snap({ divineInExalts: div, bases: { 'Heavy Belt': [{ ilvl: 1, exalts: p }] } })
+        for (const rarity of ['Normal', 'Magic'] as const) {
+          checkInvariants(estimateListingPrice(mkAnalysis({ item: { rarity, baseType: 'Heavy Belt', itemLevel: 82 }, score: 20 }), prices), div)
+        }
+      }
+    }
+  })
+})
+
+describe('estimateListingPrice: quality barely moves the price', () => {
+  const vest = (quality: number) => `Item Class: Body Armours
+Rarity: Rare
+Doom Shell
+Expert Leather Vest
+--------
+Quality: +${quality}% (augmented)
+Evasion Rating: 600
+--------
+Item Level: 82
+--------
++120 to maximum Life
++45% to Fire Resistance
++44% to Cold Resistance
++43% to Lightning Resistance
++30% increased Evasion Rating
++40 to Dexterity`
+
+  it('a parsed rare at 0% vs 20% quality differs by at most 6%', () => {
+    const a0 = analyzeItem(parseItemText(vest(0)))
+    const a20 = analyzeItem(parseItemText(vest(20)))
+    expect(a20.item.quality).toBe(20)
+    const e0 = estimateListingPrice(a0, snap())
+    const e20 = estimateListingPrice(a20, snap())
+    if (!e0 || !e20) return // vendor verdict: nothing to compare
+    checkInvariants(e0, 200)
+    checkInvariants(e20, 200)
+    expect(e20.suggestExalts).toBeGreaterThanOrEqual(e0.suggestExalts)
+    // the unrounded centre moves <= ~4%; low/high show it with fine rounding (5s/10s)
+    expect(e20.lowExalts / e0.lowExalts).toBeLessThanOrEqual(1.06)
+    expect(e20.highExalts / e0.highExalts).toBeLessThanOrEqual(1.06)
+    // the suggested price may cross at most one rounding step (0.5 div below 5 div)
+    const step = e0.listIn === 'divine-orb' && e0.suggestExalts < 5 * 200 ? 100 : e0.suggestExalts > 150 ? 10 : 5
+    expect(e20.suggestExalts - e0.suggestExalts).toBeLessThanOrEqual(Math.max(step, e0.suggestExalts * 0.06))
+  })
+
+  it('centreExalts is the unrounded price: quality moves it by at most 6% on a parsed rare', () => {
+    const e0 = estimateListingPrice(analyzeItem(parseItemText(vest(0))), snap())
+    const e20 = estimateListingPrice(analyzeItem(parseItemText(vest(20))), snap())
+    if (!e0 || !e20) return
+    expect(Number.isFinite(e0.centreExalts) && e0.centreExalts > 0).toBe(true)
+    expect(e20.centreExalts / e0.centreExalts).toBeGreaterThanOrEqual(1)
+    expect(e20.centreExalts / e0.centreExalts).toBeLessThanOrEqual(1.06)
+  })
+
+  it('removes the advisor quality bonus from the score, leaving a small factor', () => {
+    const mods = MOD_MIXES.twoGreat
+    for (const base of [40, 60, 75, 85, 92]) {
+      // the advisor adds +3 score for 20% quality
+      const q0 = estimateListingPrice(mkAnalysis({ score: base, mods, item: { quality: 0 } }), snap())!
+      const q20 = estimateListingPrice(mkAnalysis({ score: base + 3, mods, item: { quality: 20 } }), snap())!
+      checkInvariants(q0, 200)
+      checkInvariants(q20, 200)
+      expect(q20.suggestExalts).toBeGreaterThanOrEqual(q0.suggestExalts)
+      expect(q20.suggestExalts / q0.suggestExalts).toBeLessThanOrEqual(1.06)
+      // and quality never makes it cheaper than the same item without it
+      const qOnly = estimateListingPrice(mkAnalysis({ score: base, mods, item: { quality: 20 } }), snap())!
+      expect(qOnly.suggestExalts).toBeLessThanOrEqual(q20.suggestExalts)
+    }
+  })
+
+  it('jewellery gets no quality factor', () => {
+    const at = (quality: number) =>
+      estimateListingPrice(mkAnalysis({ score: 70 + (quality / 20) * 3, mods: MOD_MIXES.twoGreat, item: { itemClass: 'Ring', quality } }), snap())!
+    expect(at(20).suggestExalts).toBe(at(0).suggestExalts)
+  })
+
+  it('unpriced uniques also ignore the quality score bonus', () => {
+    const at = (quality: number) =>
+      estimateListingPrice(mkAnalysis({ score: 80 + (quality / 20) * 3, item: { rarity: 'Unique', name: 'Nope', quality } }), snap())!
+    expect(at(20).suggestExalts / at(0).suggestExalts).toBeLessThanOrEqual(1.06)
+  })
+})

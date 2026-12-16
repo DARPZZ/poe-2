@@ -6,6 +6,7 @@ import type { TradeBreadth } from '../../lib/trade-link'
 import { formatExalts, priceAgeHours, type PriceSnapshot } from '../../lib/prices'
 import { getCurrency } from '../../data/currency'
 import { estimateListingPrice, type ListingConfidence, type ListingEstimate } from '../../lib/listing-price'
+import { projectCraftValue, type CraftProjection, type StepValue } from '../../lib/craft-value'
 import type { Analysis, CraftStep, ModAssessment, Rarity, ShoppingItem, Verdict } from '../../lib/types'
 
 // Fonts load via <link>: a CSS @import placed after Tailwind's expanded rules would be ignored.
@@ -348,6 +349,7 @@ function Results({ analysis, prices }: { analysis: Analysis; prices: PriceSnapsh
   const subtitle = item.name ? item.baseType : undefined
   const meta = [item.rarity !== 'Unknown' ? item.rarity : undefined, item.itemClass !== 'Unknown' ? item.itemClass : undefined, item.itemLevel ? `item level ${item.itemLevel}` : undefined].filter(Boolean)
   const listing = useMemo(() => estimateListingPrice(analysis, prices), [analysis, prices])
+  const projection = useMemo(() => projectCraftValue(analysis, prices), [analysis, prices])
 
   return (
     <article className="flex flex-col gap-10" aria-labelledby="item-name">
@@ -397,7 +399,7 @@ function Results({ analysis, prices }: { analysis: Analysis; prices: PriceSnapsh
 
       <div className="grid gap-10 xl:grid-cols-2 xl:gap-8">
         <ModTable analysis={analysis} />
-        <CraftPlan steps={analysis.steps} prices={prices} />
+        <CraftPlan steps={analysis.steps} prices={prices} projection={projection} />
       </div>
 
       {analysis.targetMods.length > 0 && (
@@ -652,9 +654,96 @@ function ShoppingList({ items, prices }: { items: ShoppingItem[]; prices: PriceS
   )
 }
 
-function CraftPlan({ steps, prices }: { steps: CraftStep[]; prices: PriceSnapshot }) {
+/** Signed price with a real minus sign, e.g. "+40 ex" / "−12 ex". */
+function signedExalts(n: number, div: number | undefined) {
+  if (Math.abs(n) < 0.005) return '±0 ex'
+  return `${n > 0 ? '+' : '−'}${formatExalts(Math.abs(n), div)}`
+}
+
+function ProfitTag({ n, div }: { n: number; div: number | undefined }) {
+  const gain = n >= 0.005
+  const loss = n <= -0.005
+  return (
+    <span className={`whitespace-nowrap font-bold tabular-nums ${gain ? 'text-heat' : loss ? 'text-ember' : 'text-steel'}`}>
+      {signedExalts(n, div)}
+      <span className="ml-1 font-semibold text-steel">{gain ? 'gain' : loss ? 'loss' : 'no change'} vs selling now</span>
+    </span>
+  )
+}
+
+function Potential({ p, steps, div }: { p: CraftProjection; steps: CraftStep[]; div: number | undefined }) {
+  const best = p.bestStopIndex >= 0 ? p.steps[p.bestStopIndex] : undefined
+  const bestTitle = p.bestStopIndex >= 0 ? steps[p.bestStopIndex]?.title : undefined
+  return (
+    <div className="ingot mt-4 rounded-sm p-4 pl-5 sm:pl-6" role="group" aria-labelledby="potential-h">
+      <p id="potential-h" className="font-cond text-sm font-bold uppercase tracking-wide text-steel">Potential</p>
+      <div className="mt-2 flex flex-wrap items-end gap-x-6 gap-y-3 font-cond">
+        <div>
+          <p className="text-sm font-semibold text-steel">Sell now</p>
+          <p className="text-2xl font-bold tabular-nums text-ash">{formatExalts(p.sellNowExalts, div)}</p>
+        </div>
+        <span aria-hidden className="pb-1 text-2xl text-molten">→</span>
+        {best && best.expectedSellExalts !== undefined ? (
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-steel">
+              Best stop: after step {p.bestStopIndex + 1}
+              {bestTitle && <span className="text-ash/80"> ({bestTitle})</span>}
+            </p>
+            <p className="flex flex-wrap items-baseline gap-x-3">
+              <span className="heat-text font-display text-4xl leading-none tabular-nums">~{formatExalts(best.expectedSellExalts, div)}</span>
+              {best.bestCaseExalts !== undefined && (
+                <span className="text-base font-semibold text-steel">
+                  best case <span className="tabular-nums text-ash">{formatExalts(best.bestCaseExalts, div)}</span>
+                </span>
+              )}
+            </p>
+          </div>
+        ) : (
+          <div>
+            <p className="text-sm font-semibold text-steel">Best move</p>
+            <p className="text-2xl font-bold text-heat">Sell it now. Crafting is not expected to pay off.</p>
+          </div>
+        )}
+      </div>
+      {best?.expectedProfitExalts !== undefined && (
+        <p className="mt-2 font-cond text-base"><ProfitTag n={best.expectedProfitExalts} div={div} /></p>
+      )}
+      {p.summary && <p className="mt-2 text-sm leading-relaxed text-ash">{p.summary}</p>}
+    </div>
+  )
+}
+
+function StopHere({ v, div, isBest }: { v: StepValue; div: number | undefined; isBest: boolean }) {
+  if (v.expectedSellExalts === undefined) return v.note ? <p className="mt-2 text-sm text-steel">{v.note}</p> : null
+  const hasRange = v.worstCaseExalts !== undefined && v.bestCaseExalts !== undefined
+  return (
+    <div className={`mt-3 border-l-2 pl-3 ${isBest ? 'border-heat' : 'border-iron'}`}>
+      <p className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-cond text-base font-semibold">
+        <span className="text-steel">
+          If you stop here:{' '}
+          <span className="font-bold tabular-nums text-whitehot">~{formatExalts(v.expectedSellExalts, div)}</span>
+          {hasRange && (
+            <span className="ml-1 tabular-nums text-steel">
+              ({formatExalts(v.worstCaseExalts ?? 0, div)}–{formatExalts(v.bestCaseExalts ?? 0, div)})
+            </span>
+          )}
+        </span>
+        {v.expectedProfitExalts !== undefined && <ProfitTag n={v.expectedProfitExalts} div={div} />}
+      </p>
+      {v.note && <p className="mt-0.5 text-sm text-steel">{v.note}</p>}
+    </div>
+  )
+}
+
+const BRANCH_LABEL: Partial<Record<NonNullable<CraftStep['branch']>, string>> = {
+  alternative: 'Alternative',
+  optional: 'Optional',
+}
+
+function CraftPlan({ steps, prices, projection }: { steps: CraftStep[]; prices: PriceSnapshot; projection?: CraftProjection }) {
   const costs = steps.map((s) => (s.currency ? prices.exalts[s.currency] : undefined))
   const total = costs.reduce<number>((sum, c) => sum + (c ?? 0), 0)
+  const div = prices.divineInExalts
   return (
     <section aria-labelledby="plan-h">
       <SectionHead
@@ -672,12 +761,27 @@ function CraftPlan({ steps, prices }: { steps: CraftStep[]; prices: PriceSnapsho
       {steps.length === 0 ? (
         <p className="mt-3 text-steel">Nothing to craft. This item is done as it is.</p>
       ) : (
+        <>
+        {projection && <Potential p={projection} steps={steps} div={div} />}
         <ol className="mt-4 space-y-3">
           {steps.map((s, i) => {
             const name = s.currency ? getCurrency(s.currency)?.name ?? s.currency : undefined
             const cost = costs[i]
+            const value = s.branch === 'avoid' ? undefined : projection?.steps[i]
+            const isBest = projection !== undefined && projection.bestStopIndex === i
+            const muted = projection !== undefined && i > projection.bestStopIndex && value?.worthIt === false
+            const branch = s.branch ? BRANCH_LABEL[s.branch] : undefined
             return (
-              <li key={i} className="hammered relative rounded-sm p-4 pl-14">
+              <li
+                key={i}
+                className={`hammered relative rounded-sm p-4 pl-14 ${isBest ? 'ring-2 ring-heat/70' : ''} ${muted ? 'opacity-60' : ''}`}
+              >
+                {(isBest || branch) && (
+                  <p className="mb-1.5 flex flex-wrap gap-2 font-cond text-xs font-bold uppercase tracking-wide">
+                    {isBest && <span className="bg-heat px-2 py-0.5 text-graphite">Best place to stop</span>}
+                    {branch && <span className="border border-iron px-2 py-0.5 text-steel">{branch}</span>}
+                  </p>
+                )}
                 <span aria-hidden className="absolute left-3 top-3 font-display text-3xl leading-none text-transparent [-webkit-text-stroke:1.5px_#ff8a1f] opacity-80">
                   {i + 1}
                 </span>
@@ -700,11 +804,19 @@ function CraftPlan({ steps, prices }: { steps: CraftStep[]; prices: PriceSnapsho
                   {s.successChance !== undefined && (
                     <span className="bg-slag px-2 py-0.5 text-ash">{Math.round(s.successChance * 100)}% chance it works</span>
                   )}
+                  {muted && <span className="bg-slag px-2 py-0.5 text-steel">Expected to lose value</span>}
                 </p>
+                {value && <StopHere v={value} div={div} isBest={isBest} />}
               </li>
             )
           })}
         </ol>
+        </>
+      )}
+      {steps.length > 0 && projection && (
+        <p className="mt-3 text-sm text-steel">
+          Prices are simulated from {projection.samples} random outcomes per step using estimated prices — real results vary.
+        </p>
       )}
       {steps.length > 0 && prices.isFallback && (
         <p className="mt-3 text-sm text-steel">Costs use built-in estimates, not live market prices.</p>

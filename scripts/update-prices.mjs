@@ -31,6 +31,9 @@ async function main() {
   const uniques = Object.entries(snap.uniques ?? {})
   console.log(uniques.length ? `${uniques.length} unique prices` : 'No unique prices (optional; skipped)')
   for (const [name, v] of uniques.slice(0, 5)) console.log(`  ${name}: ${v} ex`)
+  const bases = Object.entries(snap.bases ?? {})
+  console.log(bases.length ? `${bases.length} base type prices` : 'No base type prices (no public PoE 2 source; optional)')
+  for (const [name, pts] of bases.slice(0, 5)) console.log(`  ${name}: ${pts.map((p) => `ilvl ${p.ilvl}+ ${p.exalts} ex`).join(', ')}`)
 }
 
 main().catch((e) => {

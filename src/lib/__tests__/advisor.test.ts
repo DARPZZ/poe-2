@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { analyzeItem } from '../advisor'
 import { parseItemText } from '../parser'
 import { CURRENCY } from '../../data/currency'
-import type { Analysis, ParsedItem, ParsedMod } from '../types'
+import { MODS } from '../../data/mods'
+import type { Analysis, CraftStep, ParsedItem, ParsedMod } from '../types'
 
 // ---------------------------------------------------------------------------
 // Fixtures: realistic Ctrl+C item text, parsed the way the app does it.
@@ -754,5 +755,161 @@ describe('analyzeItem — warnings and trade tips', () => {
   it('crafting bases get a base-price tip; vendor items get no listing tip', () => {
     expect(analyze('normalHigh').tradeTips.some((t) => /Crafting bases sell too/.test(t))).toBe(true)
     expect(analyze('rareJunk').tradeTips.some((t) => /^List in/.test(t))).toBe(false)
+  })
+})
+
+describe('analyzeItem — step effects and branches (for value projection)', () => {
+  /** Every fixture plus hand-built items that reach branches the fixtures don't (whittle, sided annul, fractured filler). */
+  const extraItems = (): ParsedItem[] => {
+    const full = parseItemText(TEXT.rareFullFiller)
+    return [
+      make({ explicits: [mod('+8 to Stun Threshold', 'suffix', [8])] }),
+      { ...full, explicits: full.explicits.map((m) => (/Stun|Mana/.test(m.text) ? { ...m, fractured: true } : m)) },
+    ]
+  }
+  const allAnalyses = (): [string, Analysis][] => [
+    ...ALL_KEYS.map((k) => [k, analyze(k)] as [string, Analysis]),
+    ...extraItems().map((it, i) => [`extra${i}`, analyzeItem(it)] as [string, Analysis]),
+  ]
+  const allSteps = (): [string, CraftStep][] => allAnalyses().flatMap(([k, a]) => a.steps.map((s) => [k, s] as [string, CraftStep]))
+  const MOD_GROUPS = new Set(MODS.map((m) => m.group))
+
+  it.each(ALL_KEYS)('%s: every step has an effect and a branch', (k) => {
+    for (const s of analyze(k).steps) {
+      expect(s.effect, s.title).toBeDefined()
+      expect(['main', 'alternative', 'optional', 'avoid'], s.title).toContain(s.branch)
+    }
+  })
+
+  it('hand-built items: every step has an effect and a branch', () => {
+    for (const it of extraItems())
+      for (const s of analyzeItem(it).steps) {
+        expect(s.effect, s.title).toBeDefined()
+        expect(s.branch, s.title).toBeDefined()
+      }
+  })
+
+  it('currency ids map to the expected effect kinds', () => {
+    const expected: Record<string, NonNullable<CraftStep['effect']>['kind']> = {
+      'orb-of-transmutation': 'add-mod', 'greater-orb-of-transmutation': 'add-mod', 'orb-of-augmentation': 'add-mod',
+      'regal-orb': 'add-mod', 'greater-regal-orb': 'add-mod', 'orb-of-alchemy': 'add-mod',
+      'exalted-orb': 'add-mod', 'greater-exalted-orb': 'add-mod', 'perfect-exalted-orb': 'add-mod',
+      'divine-orb': 'reroll-values', 'chaos-orb': 'replace-mod', 'orb-of-annulment': 'remove-mod',
+      'vaal-orb': 'corrupt', 'fracturing-orb': 'fracture', 'artificers-orb': 'socket',
+      'armourers-scrap': 'quality', 'blacksmiths-whetstone': 'quality', 'arcanists-etcher': 'quality', 'glassblowers-bauble': 'quality',
+      'omen-of-sinistral-exaltation': 'modifier', 'omen-of-dextral-exaltation': 'modifier', 'omen-of-greater-exaltation': 'modifier',
+    }
+    const seen = new Set<string>()
+    for (const [k, s] of allSteps()) {
+      if (!s.currency || !(s.currency in expected)) continue
+      seen.add(s.currency)
+      expect(s.effect?.kind, `${k}: ${s.title}`).toBe(expected[s.currency])
+    }
+    // The fixtures must actually exercise the core orbs.
+    for (const id of ['exalted-orb', 'divine-orb', 'chaos-orb', 'vaal-orb', 'orb-of-augmentation', 'regal-orb'])
+      expect(seen.has(id), id).toBe(true)
+  })
+
+  it('quality steps go to 20%; steps without currency change nothing except Identify', () => {
+    for (const [k, s] of allSteps()) {
+      if (s.effect?.kind === 'quality') expect(s.effect.to, k).toBe(20)
+      if (!s.currency) expect(s.effect?.kind, `${k}: ${s.title}`).toBe(/identify/i.test(s.title) ? 'identify' : 'none')
+    }
+  })
+
+  it('essence steps add a guaranteed mod whose group exists in the mod DB and make the item rare', () => {
+    let n = 0
+    for (const [k, s] of allSteps()) {
+      if (!s.currency?.startsWith('essence-')) continue
+      n++
+      expect(s.effect?.kind, k).toBe('guaranteed-mod')
+      if (s.effect?.kind !== 'guaranteed-mod') continue
+      expect(s.effect.modGroup && MOD_GROUPS.has(s.effect.modGroup), `${k}: ${s.effect.modGroup}`).toBe(true)
+      expect(s.effect.toRarity).toBe('Rare')
+    }
+    expect(n).toBeGreaterThan(0)
+  })
+
+  it('greater / perfect orbs carry minTierBonus, plain ones do not', () => {
+    for (const [k, s] of allSteps()) {
+      if (s.effect?.kind !== 'add-mod' || !s.currency) continue
+      const bonus = /^(greater|perfect)-/.test(s.currency)
+      expect(!!s.effect.minTierBonus, `${k}: ${s.currency}`).toBe(bonus)
+    }
+  })
+
+  it('Whittling: the omen is a modifier and the following Chaos Orb replaces the worst mod', () => {
+    const a = analyze('rareFullFiller')
+    const i = a.steps.findIndex((s) => s.currency === 'omen-of-whittling')
+    if (i >= 0 && a.steps[i].effect?.kind === 'modifier') {
+      expect(a.steps[i + 1].currency).toBe('chaos-orb')
+      expect(a.steps[i + 1].effect).toEqual({ kind: 'replace-mod', target: 'worst' })
+    } else {
+      // No whittle line: the plain Chaos Orb is a random swap.
+      const chaos = a.steps.find((s) => s.currency === 'chaos-orb')!
+      expect(chaos.effect).toEqual({ kind: 'replace-mod', target: 'random' })
+    }
+  })
+
+  it('directional omens set the side of the Exalt / Annul they modify', () => {
+    for (const [k, a] of allAnalyses()) {
+      a.steps.forEach((s, i) => {
+        const m = s.currency?.match(/^omen-of-(sinistral|dextral)-(exaltation|annulment)$/)
+        if (!m) return
+        const side = m[1] === 'sinistral' ? 'prefix' : 'suffix'
+        if (m[2] === 'annulment') {
+          // Omen + Annulment are a single combined step.
+          expect(s.effect, k).toEqual({ kind: 'remove-mod', target: 'random', side })
+        } else {
+          expect(s.effect?.kind, k).toBe('modifier')
+          const ex = a.steps.slice(i + 1).find((x) => x.currency && /exalted-orb$/.test(x.currency))
+          expect(ex?.effect && ex.effect.kind === 'add-mod' && ex.effect.side, k).toBe(side)
+        }
+      })
+    }
+  })
+
+  it('steps whose currency is not bought ("Avoid"/"Don\'t") are branch avoid; nothing else is', () => {
+    let n = 0
+    for (const [k, a] of allAnalyses()) {
+      const bought = new Set(a.shoppingList.map((b) => b.currency))
+      for (const s of a.steps) {
+        if (isDontUse(s.title)) {
+          n++
+          expect(s.branch, `${k}: ${s.title}`).toBe('avoid')
+          if (s.currency) expect(bought.has(s.currency), k).toBe(false)
+        } else expect(s.branch, `${k}: ${s.title}`).not.toBe('avoid')
+      }
+    }
+    expect(n).toBeGreaterThan(0)
+  })
+
+  it('side-branch titles are alternative/optional, everything else main', () => {
+    for (const [k, s] of allSteps()) {
+      if (/^(alternative|or\b)/i.test(s.title)) expect(s.branch, `${k}: ${s.title}`).toBe('alternative')
+      else if (/^(optional|later|consider)/i.test(s.title)) expect(s.branch, `${k}: ${s.title}`).toBe('optional')
+      else if (!isDontUse(s.title)) expect(s.branch, `${k}: ${s.title}`).toBe('main')
+      // Mirrors the shopping list: a non-main branch is exactly an optional-title step (or an avoid step).
+      expect(s.branch === 'alternative' || s.branch === 'optional', s.title).toBe(isOptionalTitle(s.title))
+    }
+  })
+
+  it('Normal line: Transmute -> Aug -> Regal goes Magic, stays, then Rare', () => {
+    const a = analyze('normalHigh')
+    const byId = (id: string) => a.steps.find((s) => s.currency === id)!.effect
+    expect(byId('greater-orb-of-transmutation')).toEqual({ kind: 'add-mod', count: 1, toRarity: 'Magic', minTierBonus: true })
+    const aug = byId('orb-of-augmentation')
+    expect(aug).toEqual({ kind: 'add-mod', count: 1 })
+    expect(aug && aug.kind === 'add-mod' ? aug.toRarity : 'x').toBeUndefined()
+    expect(byId('regal-orb')).toEqual({ kind: 'add-mod', count: 1, toRarity: 'Rare' })
+    const alch = a.steps.find((s) => s.currency === 'orb-of-alchemy')
+    expect(alch?.effect).toEqual({ kind: 'add-mod', count: 4, toRarity: 'Rare' })
+    expect(alch?.branch).toBe('alternative')
+    for (const id of ['greater-orb-of-transmutation', 'orb-of-augmentation', 'regal-orb'])
+      expect(a.steps.find((s) => s.currency === id)!.branch, id).toBe('main')
+  })
+
+  it('unidentified: the Identify step has an identify effect', () => {
+    expect(analyze('rareUnidentified').steps[0].effect).toEqual({ kind: 'identify' })
   })
 })

@@ -94,6 +94,30 @@ export interface ShoppingItem {
 
 export type Verdict = 'vendor' | 'sell-as-is' | 'craft' | 'premium'
 
+/** What a craft step does to the item, so its outcome can be simulated and priced. */
+export type StepEffect =
+  /** Adds `count` (default 1) random mods; `side` limits prefix/suffix (directional omens). `toRarity` when it upgrades rarity (transmute, aug keeps magic, regal, alch). */
+  | { kind: 'add-mod'; count?: number; side?: 'prefix' | 'suffix'; toRarity?: 'Magic' | 'Rare'; minTierBonus?: boolean }
+  /** Adds one guaranteed mod (essence); `modGroup` is ModDef.group if known. Upgrades rarity when `toRarity` is set. */
+  | { kind: 'guaranteed-mod'; modGroup?: string; toRarity?: 'Magic' | 'Rare' }
+  /** Removes one mod: 'random' (annul) or 'worst' (whittling-style omen + annul/chaos picks the lowest-value mod). */
+  | { kind: 'remove-mod'; target: 'random' | 'worst'; side?: 'prefix' | 'suffix' }
+  /** Removes one mod and adds a new random one (chaos); `target` as for remove-mod. */
+  | { kind: 'replace-mod'; target: 'random' | 'worst' }
+  /** Rerolls all mod values within their tiers (divine). */
+  | { kind: 'reroll-values' }
+  /** Rerolls the whole rare (all mods). */
+  | { kind: 'reroll-all' }
+  | { kind: 'quality'; to?: number }
+  | { kind: 'socket' }
+  | { kind: 'fracture' }
+  | { kind: 'identify' }
+  | { kind: 'corrupt' }
+  /** Modifies the next step only (omens): no item change by itself. */
+  | { kind: 'modifier' }
+  /** No change to the item (sell, vendor, informational). */
+  | { kind: 'none' }
+
 export interface CraftStep {
   title: string
   currency?: string       // CurrencyDef.id
@@ -101,6 +125,10 @@ export interface CraftStep {
   /** Rough chance this step works out, 0..1, if meaningful. */
   successChance?: number
   risk: 'none' | 'low' | 'medium' | 'high'
+  /** What the step does to the item (for value projection). Absent = unknown / treat as 'none'. */
+  effect?: StepEffect
+  /** 'main' = part of the recommended line; 'alternative' = instead of a main step; 'optional' = side branch; 'avoid' = advice not to do it. Absent = 'main'. */
+  branch?: 'main' | 'alternative' | 'optional' | 'avoid'
 }
 
 export interface ModAssessment {

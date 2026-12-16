@@ -15,6 +15,11 @@ export interface PriceSnapshot {
   isFallback: boolean
   /** Unique item name (exact in-game name, e.g. "Headhunter") -> typical price in Exalted Orbs, if known. */
   uniques?: Record<string, number>
+  /**
+   * Plain (normal/white) base item prices: exact base name (e.g. "Heavy Belt") -> price points by item level,
+   * sorted by ilvl ascending. A point means "a normal base of at least this item level sells for about this much".
+   */
+  bases?: Record<string, { ilvl: number; exalts: number }[]>
   /** Currency ids missing from the live/bundled data and filled from built-in estimates. */
   estimatedIds?: string[]
 }
@@ -28,11 +33,60 @@ export function fallbackPrices(): PriceSnapshot {
   }
 }
 
-const CACHE_KEY = 'poe2-prices-v2' // v2: snapshots carry `uniques`
+const CACHE_KEY = 'poe2-prices-v3' // v2: snapshots carry `uniques`; v3: `bases`
 const CACHE_TTL_MS = 30 * 60 * 1000
 const FETCH_TIMEOUT_MS = 8000
 
 const isPosNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+
+type BasePoint = { ilvl: number; exalts: number }
+
+/** Validate untrusted `bases`: non-empty names, integer ilvl 1..100, positive finite exalts; sorted by ilvl, one point per ilvl. */
+function normalizeBases(raw: unknown): Record<string, BasePoint[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, BasePoint[]> = {}
+  for (const [name, pts] of Object.entries(raw as Record<string, unknown>)) {
+    if (!name.trim() || !Array.isArray(pts)) continue
+    const byIlvl = new Map<number, number>()
+    for (const p of pts as unknown[]) {
+      if (!p || typeof p !== 'object') continue
+      const { ilvl, exalts } = p as Record<string, unknown>
+      if (typeof ilvl !== 'number' || !Number.isInteger(ilvl) || ilvl < 1 || ilvl > 100 || !isPosNum(exalts)) continue
+      if (!byIlvl.has(ilvl)) byIlvl.set(ilvl, exalts)
+    }
+    if (byIlvl.size) out[name] = [...byIlvl].sort((a, b) => a[0] - b[0]).map(([ilvl, exalts]) => ({ ilvl, exalts }))
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+const baseKey = (s: string) => s.toLowerCase().replace(/['’`]/g, '').replace(/\s+/g, ' ').trim()
+
+/**
+ * Market price of a plain (normal/white) base, e.g. "Heavy Belt".
+ * Name match ignores case and apostrophes. Returns the point with the highest ilvl <= itemLevel;
+ * with an unknown item level, the lowest point. Undefined when there is no data for the base
+ * (or every point needs a higher item level).
+ */
+export function lookupBasePrice(
+  prices: PriceSnapshot,
+  baseType: string | undefined,
+  itemLevel: number | undefined,
+): { name: string; ilvl: number; exalts: number } | undefined {
+  if (!baseType || !prices.bases) return undefined
+  const want = baseKey(baseType)
+  if (!want) return undefined
+  const name = Object.keys(prices.bases).find((k) => baseKey(k) === want)
+  if (!name) return undefined
+  // Skip invalid points too, so hand-built snapshots that bypassed normalize() are safe.
+  const pts = (prices.bases[name] ?? [])
+    .filter((p) => p && Number.isFinite(p.ilvl) && isPosNum(p.exalts))
+    .sort((a, b) => a.ilvl - b.ilvl)
+  if (!pts.length) return undefined
+  let hit: BasePoint | undefined
+  if (typeof itemLevel !== 'number' || !Number.isFinite(itemLevel)) hit = pts[0]
+  else for (const p of pts) if (p.ilvl <= itemLevel) hit = p
+  return hit ? { name, ilvl: hit.ilvl, exalts: hit.exalts } : undefined
+}
 
 /** Validate an untrusted object and merge it over the built-in estimates. Returns undefined if unusable. */
 function normalize(raw: unknown): PriceSnapshot | undefined {
@@ -50,6 +104,7 @@ function normalize(raw: unknown): PriceSnapshot | undefined {
   if (r.uniques && typeof r.uniques === 'object' && !Array.isArray(r.uniques)) {
     for (const [k, v] of Object.entries(r.uniques as Record<string, unknown>)) if (k && isPosNum(v)) uniques[k] = v
   }
+  const bases = normalizeBases(r.bases)
   return {
     source: typeof r.source === 'string' && r.source ? r.source : 'unknown',
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
@@ -58,6 +113,7 @@ function normalize(raw: unknown): PriceSnapshot | undefined {
     divineInExalts: divine,
     isFallback: false,
     ...(Object.keys(uniques).length ? { uniques } : {}),
+    ...(bases ? { bases } : {}),
     estimatedIds,
   }
 }

@@ -1,7 +1,7 @@
 // Suggested listing price for an appraised item.
 // CONTRACT (shared by the estimator and the UI): keep the exported names and shapes stable.
 import type { Analysis, ModAssessment } from './types'
-import type { PriceSnapshot } from './prices'
+import { lookupBasePrice, type PriceSnapshot } from './prices'
 
 export type ListingConfidence = 'market' | 'estimate' | 'rough'
 
@@ -12,6 +12,8 @@ export interface ListingEstimate {
   highExalts: number
   /** The single number to type into the note, in Exalted Orbs (between low and high). */
   suggestExalts: number
+  /** Unrounded estimate in Exalted Orbs, before rounding to a listable amount. Use this to compare prices. */
+  centreExalts: number
   /** Currency to list in: 'exalted-orb' or 'divine-orb' (a CurrencyDef id). */
   listIn: 'exalted-orb' | 'divine-orb'
   /** Ready-to-paste in-game price note, e.g. "~price 15 exalted" or "~b/o 2 divine". */
@@ -97,6 +99,16 @@ export function roundDivines(d: number): number {
   return Math.round(d)
 }
 
+/** Most a full 20% quality adds to a heuristic price (quality barely moves rare prices). */
+const QUALITY_BONUS = 0.04
+/** Jewellery has no quality; any reported value is ignored for pricing. */
+const NO_QUALITY_CLASSES = new Set<string>(['Amulet', 'Ring', 'Belt', 'Jewel'])
+/** Item quality as a 0..1 share of 20%, the same measure the advisor scores it by. */
+function qualityShare(item: { quality?: number }): number {
+  const q = item.quality
+  return typeof q === 'number' && Number.isFinite(q) ? clamp(q / 20, 0, 1) : 0
+}
+
 const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, ''))
 
 const isAffix = (m: ModAssessment) => m.mod.kind === 'prefix' || m.mod.kind === 'suffix' || m.mod.kind === 'unknown'
@@ -135,7 +147,7 @@ function finish(
   if (lowExalts > suggestExalts) lowExalts = suggestExalts
   if (confidence !== 'market' && highExalts <= lowExalts) highExalts = roundExalts(Math.max(suggestExalts, lowExalts) * 2)
   const note = `~price ${fmtNum(noteAmount)} ${listIn === 'divine-orb' ? 'divine' : 'exalted'}`
-  return { lowExalts, highExalts, suggestExalts, listIn, note, confidence, basis, notes }
+  return { lowExalts, highExalts, suggestExalts, centreExalts: centre, listIn, note, confidence, basis, notes }
 }
 
 /** Returns undefined when the item should not be listed at all (e.g. vendor trash, currency stacks). */
@@ -143,12 +155,45 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
   const item = analysis?.item
   if (!item) return undefined
   if (item.rarity === 'Currency' || item.rarity === 'Gem' || item.rarity === 'Unknown') return undefined
-  if (analysis.verdict === 'vendor') return undefined
 
   const div = divineRate(prices)
-  const score = clamp(Number.isFinite(analysis.score) ? analysis.score : 0, 0, 100)
   const notes: string[] = []
+
+  // ---- Plain (normal / white) bases with a market price -------------------
+  // Checked before the vendor verdict: the market says this base is worth something.
+  if (item.rarity === 'Normal' && !item.corrupted) {
+    const base = lookupBasePrice(prices, item.baseType, item.itemLevel)
+    if (base) {
+      const extras: string[] = []
+      if (typeof item.quality === 'number' && item.quality >= 15) extras.push(`${item.quality}% quality`)
+      if (typeof item.sockets === 'number' && item.sockets > 0) extras.push(`${item.sockets} socket${item.sockets === 1 ? '' : 's'}`)
+      if (extras.length) notes.push(`Has ${extras.join(' and ')}: may sell a little above the plain base price.`)
+      if (item.mirrored) notes.push('Mirrored: cannot be modified further; most crafters will skip it.')
+      if (prices.isFallback) notes.push('Currency values are built-in estimates, not live data.')
+      return finish(
+        base.exalts * 0.95, // slight undercut to sell fast
+        0.8 / 0.95,
+        1.1 / 0.95,
+        div,
+        'market',
+        `poe.ninja price for a normal ${base.name}, item level ${base.ilvl}+`,
+        notes,
+      )
+    }
+  }
+
+  // Vendor trash is not listed, except a magic base the market still pays for (crafters buy it for the base).
+  const magicBaseHasPrice = item.rarity === 'Magic' && !item.corrupted && !!lookupBasePrice(prices, item.baseType, item.itemLevel)
+  if (analysis.verdict === 'vendor' && !magicBaseHasPrice) return undefined
+
+  const score = clamp(Number.isFinite(analysis.score) ? analysis.score : 0, 0, 100)
   const mods = Array.isArray(analysis.mods) ? analysis.mods : []
+  // The advisor's score adds up to +3 for quality; near the top of the price curve that is ~+40%,
+  // far more than quality really moves prices. Price from the score without it, then apply a
+  // small quality factor instead.
+  const qShare = qualityShare(item)
+  const curveScore = clamp(score - qShare * 3, 0, 100)
+  const qualityFactor = 1 + QUALITY_BONUS * (NO_QUALITY_CLASSES.has(item.itemClass) ? 0 : qShare)
 
   // ---- Uniques ------------------------------------------------------------
   if (item.rarity === 'Unique') {
@@ -160,7 +205,7 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
       if (prices.isFallback) notes.push('Currency values are built-in estimates, not live data.')
       return finish(centre, 0.8 / 0.95, 1.1 / 0.95, div, 'market', `poe.ninja price for ${market.name}`, notes)
     }
-    let centre = scoreToExalts(score, div)
+    let centre = scoreToExalts(curveScore, div) * qualityFactor
     if (item.corrupted) {
       centre *= 0.6
       notes.push('Corrupted: the implicit / corruption outcome swings the price a lot.')
@@ -178,7 +223,7 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
   const unknown = affixes.filter((m) => m.rating === 'unknown')
   const rough = item.unidentified || (affixes.length > 0 && unknown.length * 2 > affixes.length)
 
-  let centre = scoreToExalts(score, div)
+  let centre = scoreToExalts(curveScore, div) * qualityFactor
 
   // great mods are what buyers pay for; the score already rewards them, so this bump is modest
   centre *= 1 + 0.15 * Math.min(great.length, 4)
@@ -201,6 +246,19 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
     centre *= 0.6
     notes.push('Corrupted: buyers pay less because it cannot be crafted further.')
   }
+  // a magic base with junk mods still sells near plain base value to crafters
+  let baseFloor: { name: string; ilvl: number; exalts: number } | undefined
+  if (item.rarity === 'Magic' && !item.corrupted && !great.length && !good.length) {
+    const base = lookupBasePrice(prices, item.baseType, item.itemLevel)
+    if (base) {
+      const floor = base.exalts * 0.8
+      notes.push(`Base alone is worth about ${fmtNum(roundExalts(base.exalts))} exalted (poe.ninja, item level ${base.ilvl}+).`)
+      if (floor > centre) {
+        centre = floor
+        baseFloor = base
+      }
+    }
+  }
   if (item.mirrored) notes.push('Mirrored: cannot be modified further; price as-is.')
   if (item.unidentified) notes.push('Unidentified: identify it first — the price depends entirely on the mods.')
 
@@ -209,8 +267,10 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
   if (good.length) parts.push(`${good.length} good`)
   const lastCount = good.length || great.length
   const modsText = parts.length ? `${parts.join(' and ')} mod${lastCount === 1 ? '' : 's'}` : 'its mods'
-  const basis = item.unidentified
-    ? `Rough guess for an unidentified ${item.rarity.toLowerCase()} item (score ${score})`
+  const basis = baseFloor
+    ? `Estimated from the poe.ninja price for a normal ${baseFloor.name}, item level ${baseFloor.ilvl}+ (mods add little)`
+    : item.unidentified
+      ? `Rough guess for an unidentified ${item.rarity.toLowerCase()} item (score ${score})`
     : rough
       ? `Rough guess from score ${score}; most mods could not be matched`
     : baseValue && !great.length && !good.length
@@ -220,7 +280,8 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
   notes.push(CHECK_TRADE)
   if (prices.isFallback) notes.push('Currency values are built-in estimates, not live data.')
 
-  return rough
+  // a market-backed base floor is a real number, not a rough guess
+  return rough && !baseFloor
     ? finish(centre, 0.4, 2.5, div, 'rough', basis, notes)
     : finish(centre, 0.6, 1.7, div, 'estimate', basis, notes)
 }

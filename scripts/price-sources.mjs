@@ -37,6 +37,10 @@ const DELAY_MS = 1500
  * @property {boolean} isFallback
  * @property {Record<string, number>} [extra] display name -> value in Exalted Orbs
  * @property {Record<string, number>} [uniques] exact unique item name -> typical value in Exalted Orbs
+ * @property {Record<string, { ilvl: number, exalts: number }[]>} [bases] plain (normal) base name -> price points by
+ *   item level, ascending. Not fetched: as of 2026-12 neither poe.ninja (PoE 2 stash overview has no BaseType
+ *   type; the exchange overview returns an empty list for it) nor poe2scout (Items/Categories lists only unique and
+ *   currency categories) publishes PoE 2 base type prices. The site reads the field if a future source fills it.
  */
 
 /**

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fallbackPrices, formatExalts, loadPrices, priceAgeHours, type PriceSnapshot } from '../prices'
+import { fallbackPrices, formatExalts, loadPrices, lookupBasePrice, priceAgeHours, type PriceSnapshot } from '../prices'
 import { CURRENCY } from '../../data/currency'
 import bundledRaw from '../../../public/prices.json?raw'
 
-const CACHE_KEY = 'poe2-prices-v2'
+const CACHE_KEY = 'poe2-prices-v3'
 const TTL_MS = 30 * 60 * 1000
 
 /** Minimal in-memory Storage replacement. */
@@ -223,6 +223,60 @@ describe('loadPrices', () => {
     }
   })
 
+  it('carries valid bases through, sorted by ilvl, dropping bad names and points', async () => {
+    serve({
+      exalts: goodExalts,
+      bases: {
+        'Heavy Belt': [
+          { ilvl: 82, exalts: 3 },
+          { ilvl: 1, exalts: 0.5 },
+          { ilvl: 0, exalts: 9 },
+          { ilvl: 101, exalts: 9 },
+          { ilvl: 50.5, exalts: 9 },
+          { ilvl: 60, exalts: 0 },
+          { ilvl: 70, exalts: -1 },
+          { ilvl: 75, exalts: 'x' },
+          { ilvl: '80', exalts: 2 },
+          null,
+          7,
+        ],
+        'Stellar Amulet': [{ ilvl: 100, exalts: 12 }],
+        'All Bad': [{ ilvl: 0, exalts: 1 }],
+        Empty: [],
+        NotArray: { ilvl: 1, exalts: 1 },
+        '': [{ ilvl: 1, exalts: 1 }],
+        '  ': [{ ilvl: 1, exalts: 1 }],
+      },
+    })
+    const p = await loadPrices()
+    expect(p.bases).toEqual({
+      'Heavy Belt': [
+        { ilvl: 1, exalts: 0.5 },
+        { ilvl: 82, exalts: 3 },
+      ],
+      'Stellar Amulet': [{ ilvl: 100, exalts: 12 }],
+    })
+  })
+
+  it('omits bases when none are valid or the field is malformed', async () => {
+    for (const bases of [{}, { A: [] }, { A: [{ ilvl: 0, exalts: 1 }] }, [1, 2], 'x', null, undefined]) {
+      storage.clear()
+      serve({ exalts: goodExalts, bases })
+      const p = await loadPrices()
+      expect(p.isFallback).toBe(false)
+      expect('bases' in p).toBe(false)
+    }
+  })
+
+  it('keeps bases through the cache round trip', async () => {
+    serve({ exalts: goodExalts, bases: { 'Heavy Belt': [{ ilvl: 1, exalts: 2 }] } })
+    await loadPrices()
+    fetchMock.mockClear()
+    const p = await loadPrices()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(p.bases).toEqual({ 'Heavy Belt': [{ ilvl: 1, exalts: 2 }] })
+  })
+
   it('writes the bundled snapshot to the cache', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-06-01T00:00:00Z'))
@@ -266,6 +320,7 @@ describe('loadPrices', () => {
   })
 
   it('ignores caches stored under another key', async () => {
+    storage.setItem('poe2-prices-v2', JSON.stringify({ fetchedAt: Date.now(), data: { source: 'old', exalts: goodExalts } }))
     storage.setItem('poe2-prices-v1', JSON.stringify({ fetchedAt: Date.now(), data: { source: 'old', exalts: goodExalts } }))
     serve({ source: 'network', exalts: goodExalts })
     expect((await loadPrices()).source).toBe('network')
@@ -306,11 +361,62 @@ describe('loadPrices', () => {
   })
 })
 
+describe('lookupBasePrice', () => {
+  const snap: PriceSnapshot = {
+    ...fallbackPrices(),
+    isFallback: false,
+    bases: {
+      'Heavy Belt': [
+        { ilvl: 1, exalts: 0.5 },
+        { ilvl: 75, exalts: 2 },
+        { ilvl: 82, exalts: 6 },
+      ],
+      "Gold Ring": [{ ilvl: 1, exalts: 1 }],
+      "Hunter's Hood": [{ ilvl: 45, exalts: 4 }],
+    },
+  }
+
+  it('picks the highest point at or below the item level', () => {
+    expect(lookupBasePrice(snap, 'Heavy Belt', 1)).toEqual({ name: 'Heavy Belt', ilvl: 1, exalts: 0.5 })
+    expect(lookupBasePrice(snap, 'Heavy Belt', 74)).toEqual({ name: 'Heavy Belt', ilvl: 1, exalts: 0.5 })
+    expect(lookupBasePrice(snap, 'Heavy Belt', 75)).toEqual({ name: 'Heavy Belt', ilvl: 75, exalts: 2 })
+    expect(lookupBasePrice(snap, 'Heavy Belt', 81)).toEqual({ name: 'Heavy Belt', ilvl: 75, exalts: 2 })
+    expect(lookupBasePrice(snap, 'Heavy Belt', 82)).toEqual({ name: 'Heavy Belt', ilvl: 82, exalts: 6 })
+    expect(lookupBasePrice(snap, 'Heavy Belt', 100)).toEqual({ name: 'Heavy Belt', ilvl: 82, exalts: 6 })
+  })
+
+  it('uses the lowest point when the item level is unknown', () => {
+    expect(lookupBasePrice(snap, 'Heavy Belt', undefined)).toEqual({ name: 'Heavy Belt', ilvl: 1, exalts: 0.5 })
+    expect(lookupBasePrice(snap, 'Heavy Belt', NaN)).toEqual({ name: 'Heavy Belt', ilvl: 1, exalts: 0.5 })
+  })
+
+  it('returns undefined when every point needs a higher item level', () => {
+    expect(lookupBasePrice(snap, "Hunter's Hood", 30)).toBeUndefined()
+    expect(lookupBasePrice(snap, "Hunter's Hood", 45)?.exalts).toBe(4)
+  })
+
+  it('matches names ignoring case and apostrophes, returning the stored name', () => {
+    expect(lookupBasePrice(snap, 'heavy belt', 80)?.name).toBe('Heavy Belt')
+    expect(lookupBasePrice(snap, '  HEAVY   BELT ', 80)?.exalts).toBe(2)
+    expect(lookupBasePrice(snap, 'Hunters Hood', 50)?.name).toBe("Hunter's Hood")
+    expect(lookupBasePrice(snap, 'Hunter\u2019s Hood', 50)?.name).toBe("Hunter's Hood")
+  })
+
+  it('returns undefined for unknown bases, empty names, or snapshots without bases', () => {
+    expect(lookupBasePrice(snap, 'Plate Belt', 80)).toBeUndefined()
+    expect(lookupBasePrice(snap, undefined, 80)).toBeUndefined()
+    expect(lookupBasePrice(snap, '', 80)).toBeUndefined()
+    expect(lookupBasePrice(fallbackPrices(), 'Heavy Belt', 80)).toBeUndefined()
+    expect(lookupBasePrice({ ...snap, bases: { 'Heavy Belt': [] } }, 'Heavy Belt', 80)).toBeUndefined()
+  })
+})
+
 describe('bundled public/prices.json', () => {
   const data = JSON.parse(bundledRaw) as {
     exalts?: Record<string, unknown>
     divineInExalts?: unknown
     uniques?: Record<string, unknown>
+    bases?: unknown
     updatedAt?: unknown
   }
 
@@ -335,6 +441,22 @@ describe('bundled public/prices.json', () => {
     expect(typeof data.uniques === 'object' && !Array.isArray(data.uniques)).toBe(true)
     const bad = Object.entries(data.uniques).filter(([k, v]) => !k || typeof v !== 'number' || !Number.isFinite(v) || v <= 0)
     expect(bad).toEqual([])
+  })
+
+  it('has well-formed bases (if present)', () => {
+    if (data.bases === undefined) return
+    expect(typeof data.bases === 'object' && data.bases !== null && !Array.isArray(data.bases)).toBe(true)
+    for (const [name, pts] of Object.entries(data.bases as Record<string, unknown>)) {
+      expect(name.trim()).not.toBe('')
+      expect(Array.isArray(pts) && pts.length > 0).toBe(true)
+      const list = pts as { ilvl: unknown; exalts: unknown }[]
+      for (const p of list) {
+        expect(Number.isInteger(p.ilvl) && (p.ilvl as number) >= 1 && (p.ilvl as number) <= 100).toBe(true)
+        expect(typeof p.exalts === 'number' && Number.isFinite(p.exalts) && p.exalts > 0).toBe(true)
+      }
+      const ilvls = list.map((p) => p.ilvl as number)
+      expect(ilvls).toEqual([...ilvls].sort((a, b) => a - b))
+    }
   })
 
   it('normalises to a usable live snapshot', async () => {
