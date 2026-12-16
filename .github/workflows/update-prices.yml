@@ -37,6 +37,10 @@ jobs:
 
       - run: npm ci
 
+      # Stop before touching prices or deploying if the tests fail.
+      - name: Run tests
+        run: npm test
+
       - name: Fetch prices
         run: npm run prices
         env:
@@ -61,6 +65,10 @@ jobs:
             sleep $((attempt * 5))
           done
           echo "::warning::Could not push updated prices.json after 5 attempts; deploying anyway"
+
+      # Run the tests again against the freshly fetched prices.json before deploying.
+      - name: Run tests (fresh prices)
+        run: npm test
 
       - run: npm run build
         env:

@@ -28,6 +28,9 @@ async function main() {
   console.log(`Wrote ${Object.keys(snap.exalts).length} prices (${Object.keys(snap.extra ?? {}).length} named) from ${snap.source}, league "${snap.league}"`)
   console.log(`1 Divine = ${snap.divineInExalts} ex`)
   for (const id of pick) if (snap.exalts[id]) console.log(`  ${id}: ${snap.exalts[id]} ex`)
+  const uniques = Object.entries(snap.uniques ?? {})
+  console.log(uniques.length ? `${uniques.length} unique prices` : 'No unique prices (optional; skipped)')
+  for (const [name, v] of uniques.slice(0, 5)) console.log(`  ${name}: ${v} ex`)
 }
 
 main().catch((e) => {

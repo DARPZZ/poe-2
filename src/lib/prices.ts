@@ -13,6 +13,8 @@ export interface PriceSnapshot {
   divineInExalts?: number
   /** True when these are the built-in fallback numbers, not live data. */
   isFallback: boolean
+  /** Unique item name (exact in-game name, e.g. "Headhunter") -> typical price in Exalted Orbs, if known. */
+  uniques?: Record<string, number>
   /** Currency ids missing from the live/bundled data and filled from built-in estimates. */
   estimatedIds?: string[]
 }
@@ -26,7 +28,7 @@ export function fallbackPrices(): PriceSnapshot {
   }
 }
 
-const CACHE_KEY = 'poe2-prices-v1'
+const CACHE_KEY = 'poe2-prices-v2' // v2: snapshots carry `uniques`
 const CACHE_TTL_MS = 30 * 60 * 1000
 const FETCH_TIMEOUT_MS = 8000
 
@@ -44,6 +46,10 @@ function normalize(raw: unknown): PriceSnapshot | undefined {
   const fb = fallbackPrices()
   const estimatedIds = Object.keys(fb.exalts).filter((id) => !(id in live))
   const divine = isPosNum(r.divineInExalts) ? r.divineInExalts : (live['divine-orb'] ?? fb.divineInExalts)
+  const uniques: Record<string, number> = {}
+  if (r.uniques && typeof r.uniques === 'object' && !Array.isArray(r.uniques)) {
+    for (const [k, v] of Object.entries(r.uniques as Record<string, unknown>)) if (k && isPosNum(v)) uniques[k] = v
+  }
   return {
     source: typeof r.source === 'string' && r.source ? r.source : 'unknown',
     updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : undefined,
@@ -51,6 +57,7 @@ function normalize(raw: unknown): PriceSnapshot | undefined {
     exalts: { ...fb.exalts, ...live },
     divineInExalts: divine,
     isFallback: false,
+    ...(Object.keys(uniques).length ? { uniques } : {}),
     estimatedIds,
   }
 }
@@ -99,7 +106,7 @@ function writeCache(s: PriceSnapshot): void {
 export async function loadPrices(): Promise<PriceSnapshot> {
   try {
     if (import.meta.env.DEV) {
-      const live = await tryFetch('/api/live-prices', { cache: 'no-store' }, 20_000) // first upstream fetch takes ~10 s
+      const live = await tryFetch('/api/live-prices', { cache: 'no-store' }, 45_000) // first upstream fetch (currency + uniques) takes ~25 s
       if (live) {
         writeCache(live)
         return live

@@ -61,7 +61,6 @@ const WEAPON_CLASSES: ItemClass[] = [
 ]
 const CASTER_CLASSES: ItemClass[] = ['Wand', 'Staff', 'Sceptre', 'Focus']
 const ARMOUR_CLASSES: ItemClass[] = ['Body Armour', 'Helmet', 'Gloves', 'Boots', 'Shield']
-const JEWELLERY_CLASSES: ItemClass[] = ['Amulet', 'Ring', 'Belt']
 
 /** Tag test that tolerates naming variants ("energy_shield", "energy-shield", "es"). */
 function hasTag(tags: string[], ...needles: string[]): boolean {
@@ -451,7 +450,8 @@ export function analyzeItem(item: ParsedItem): Analysis {
 
   // ---- 2. Slots ----------------------------------------------------------
   const slots = countSlots(item, affixes)
-  const { openP, openS } = slots
+  // Unidentified: the mods are hidden, so we can't claim any slot is open.
+  const { openP, openS } = item.unidentified ? { openP: 0, openS: 0 } : slots
   const open = openP + openS
   const openSides: ('prefix' | 'suffix')[] = [...(openP ? ['prefix' as const] : []), ...(openS ? ['suffix' as const] : [])]
 
@@ -488,6 +488,7 @@ export function analyzeItem(item: ParsedItem): Analysis {
   else if (ilvl !== undefined && ilvl < 75 && craftable) warnings.push(`Item level ${ilvl} is below 75, so the best mod tiers can't roll on it.`)
   if (item.unidentified) warnings.push('Item is unidentified — identify it first; the advice below is only about the base.')
   if (item.mirrored) warnings.push('Mirrored items cannot be modified.')
+  if (item.corrupted) warnings.push('Corrupted items cannot be modified with currency.')
   if (item.rarity === 'Unknown') warnings.push("Couldn't detect rarity — advice may be off.")
 
   // ---- 5. Steps & verdict per rarity --------------------------------------
@@ -499,9 +500,6 @@ export function analyzeItem(item: ParsedItem): Analysis {
     return r.length ? r.reduce((a, b) => a + b, 0) / r.length : undefined
   })()
 
-  if (item.unidentified) {
-    add(step(undefined, 'Identify the item', (n) => n, 'Mods are hidden until identified; re-run the analysis afterwards.', 'none'))
-  }
 
   // Essence choice is shared by the Normal and Magic branches.
   const essenceStep = (title: (n: string) => string, extra: string, risk: CraftStep['risk'], buy?: Buy) => {
@@ -512,7 +510,12 @@ export function analyzeItem(item: ParsedItem): Analysis {
     { why: `Guarantees "${ess.gives}" when going rare`, ...buy })
   }
 
-  if (item.mirrored) {
+  if (item.unidentified) {
+    // Mods are hidden: any currency that adds/removes/rerolls mods would be a blind gamble.
+    verdict = 'sell-as-is'
+    add(step(undefined, 'Identify the item', (n) => n,
+      'Mods are hidden until identified; re-run the analysis afterwards before spending any currency on it.', 'none'))
+  } else if (item.mirrored) {
     verdict = score >= 60 ? 'premium' : 'sell-as-is'
   } else if (item.rarity === 'Unique') {
     verdict = 'sell-as-is'
@@ -717,8 +720,8 @@ export function analyzeItem(item: ParsedItem): Analysis {
           : verdict === 'sell-as-is' ? 'All slots are used and the mods are middling; list it cheaply rather than spending currency.'
             : 'Full of weak mods; not worth the currency to fix.', 'none'))
     } else {
-      // Open slots but nothing good yet.
-      verdict = goodBase ? 'sell-as-is' : 'vendor'
+      // Open slots but nothing good yet: vendor it; a high-ilvl base only earns an optional gamble.
+      verdict = 'vendor'
       if (goodBase) {
         add(step('exalted-orb', 'Exalted Orb', (n) => `Optional: one cheap ${n} gamble`,
           'Nothing valuable yet but the base has high item level; only worth it if Exalts are cheap for you.', 'medium',
@@ -735,13 +738,13 @@ export function analyzeItem(item: ParsedItem): Analysis {
   }
 
   // Quality & sockets polish for anything we'd sell or craft.
-  if (craftable && verdict !== 'vendor' && (item.quality ?? 0) < 20) {
+  if (craftable && !item.unidentified && verdict !== 'vendor' && (item.quality ?? 0) < 20) {
     const q = qualityCurrency(item.itemClass)
     const need = Math.ceil((20 - (item.quality ?? 0)) / qualityPerUse(item))
     if (q) add(step(q[0], q[1], (n) => `Top up quality with ${n}`, 'Cheap and raises the base stats buyers filter on.', 'none', 1),
       { count: need, why: `${item.quality ?? 0}% -> 20% quality (+${qualityPerUse(item)}% each on ${item.rarity.toLowerCase()})` })
   }
-  if (craftable && item.rarity !== 'Normal' && verdict !== 'vendor' && canHaveSockets(item.itemClass) && (item.sockets ?? 0) === 0)
+  if (craftable && !item.unidentified && item.rarity !== 'Normal' && verdict !== 'vendor' && canHaveSockets(item.itemClass) && (item.sockets ?? 0) === 0)
     add(step('artificers-orb', "Artificer's Orb", (n) => `Add a socket with an ${n}`, 'An empty rune socket is a small value add.', 'none', 1),
       { why: 'Rune socket — small value add' })
   if (craftable && item.rarity === 'Rare' && verdict === 'premium' && !hasFracture)
@@ -749,7 +752,7 @@ export function analyzeItem(item: ParsedItem): Analysis {
 
   // ---- 6. Target mods ----------------------------------------------------
   const targetMods: Analysis['targetMods'] = []
-  if (craftable) {
+  if (craftable && !item.unidentified) {
     // Normal/magic items are judged by what they can become as a rare.
     const sides: ('prefix' | 'suffix')[] =
       item.rarity === 'Rare' ? openSides : (['prefix', 'suffix'] as const).filter((s) =>
@@ -797,7 +800,8 @@ export function analyzeItem(item: ParsedItem): Analysis {
   const goodTxt = good.length ? `${good.length} good mod${good.length > 1 ? 's' : ''}` : 'no standout mods'
   const firstStep = steps.find((s) => s.currency)?.title
   let summary: string
-  switch (verdict) {
+  if (item.unidentified) summary = 'Unidentified — its mods are hidden, so there is nothing to judge yet. Identify it and re-run the analysis.'
+  else switch (verdict) {
     case 'premium':
       summary = `Strong${archTxt} with ${goodTxt} — this one is worth real currency. ${steps.some((s) => s.risk === 'medium' || s.risk === 'high') && open ? 'You can push it further, but selling as-is is already a good outcome.' : 'Price-check carefully and list it.'}`
       break
@@ -821,6 +825,6 @@ export function analyzeItem(item: ParsedItem): Analysis {
   return {
     item, score, verdict, summary, archetype: arch?.name,
     openPrefixes: openP, openSuffixes: openS,
-    mods, steps, targetMods, tradeTips, warnings,
+    mods, steps, shoppingList: buildShoppingList(buys), targetMods, tradeTips, warnings,
   }
 }

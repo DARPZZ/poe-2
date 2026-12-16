@@ -1,0 +1,226 @@
+// Suggested listing price for an appraised item.
+// CONTRACT (shared by the estimator and the UI): keep the exported names and shapes stable.
+import type { Analysis, ModAssessment } from './types'
+import type { PriceSnapshot } from './prices'
+
+export type ListingConfidence = 'market' | 'estimate' | 'rough'
+
+export interface ListingEstimate {
+  /** Low end of the suggested list price, in Exalted Orbs. */
+  lowExalts: number
+  /** High end of the suggested list price, in Exalted Orbs. */
+  highExalts: number
+  /** The single number to type into the note, in Exalted Orbs (between low and high). */
+  suggestExalts: number
+  /** Currency to list in: 'exalted-orb' or 'divine-orb' (a CurrencyDef id). */
+  listIn: 'exalted-orb' | 'divine-orb'
+  /** Ready-to-paste in-game price note, e.g. "~price 15 exalted" or "~b/o 2 divine". */
+  note: string
+  /** 'market' = real market data (e.g. poe.ninja unique price); 'estimate' = heuristic from mods; 'rough' = little to go on. */
+  confidence: ListingConfidence
+  /** One-line explanation of where the number comes from. */
+  basis: string
+  /** Extra short hints (e.g. "Corrupted: buyers pay less", "Check trade before listing"). */
+  notes: string[]
+}
+
+const DEFAULT_DIVINE_IN_EXALTS = 200
+const CHECK_TRADE = 'Check the trade site for similar items before listing.'
+
+const finitePos = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n))
+
+/** Exalted Orbs per Divine Orb, never NaN / zero. */
+export function divineRate(prices: PriceSnapshot | undefined): number {
+  const d = prices?.divineInExalts
+  if (finitePos(d)) return d
+  const orb = prices?.exalts?.['divine-orb']
+  return finitePos(orb) ? orb : DEFAULT_DIVINE_IN_EXALTS
+}
+
+/** Normalise a unique name for lookup: lower case, unified apostrophes, letters/digits only. */
+function normName(s: string): string {
+  return s.toLowerCase().replace(/[\u2018\u2019\u02bc`´]/g, "'").replace(/[^a-z0-9]+/g, '')
+}
+
+/** Market price (Exalted Orbs) of a unique by name, exact first then normalised. */
+export function lookupUniquePrice(name: string | undefined, prices: PriceSnapshot): { name: string; exalts: number } | undefined {
+  const table = prices.uniques
+  if (!name || !table) return undefined
+  const exact = table[name]
+  if (finitePos(exact)) return { name, exalts: exact }
+  const want = normName(name)
+  if (!want) return undefined
+  for (const [k, v] of Object.entries(table)) if (finitePos(v) && normName(k) === want) return { name: k, exalts: v }
+  return undefined
+}
+
+/**
+ * Score (0..100) -> typical price in Exalted Orbs. Log-linear interpolation between anchors;
+ * the top end is expressed in divines so it follows the live divine rate.
+ */
+export function scoreToExalts(score: number, div: number): number {
+  const anchors: [number, number][] = [
+    [0, 0.5],
+    [25, 1],
+    [40, 2],
+    [55, 9],
+    [70, 50],
+    [80, 1 * div],
+    [90, 4 * div],
+    [100, 12 * div],
+  ]
+  const s = clamp(Number.isFinite(score) ? score : 0, 0, 100)
+  for (let i = 1; i < anchors.length; i++) {
+    const [s0, v0] = anchors[i - 1]
+    const [s1, v1] = anchors[i]
+    if (s <= s1) {
+      const t = (s - s0) / (s1 - s0)
+      return Math.exp(Math.log(v0) + t * (Math.log(v1) - Math.log(v0)))
+    }
+  }
+  return anchors[anchors.length - 1][1]
+}
+
+/** Whole exalts >= 1; to 5s above 50, to 10s above 150. */
+export function roundExalts(n: number): number {
+  if (!Number.isFinite(n) || n <= 1) return 1
+  if (n > 150) return Math.round(n / 10) * 10
+  if (n > 50) return Math.round(n / 5) * 5
+  return Math.max(1, Math.round(n))
+}
+
+/** Divines in 0.5 steps below 5, whole above; at least 0.5. */
+export function roundDivines(d: number): number {
+  if (!Number.isFinite(d) || d <= 0.5) return 0.5
+  if (d < 5) return Math.max(0.5, Math.round(d * 2) / 2)
+  return Math.round(d)
+}
+
+const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, ''))
+
+const isAffix = (m: ModAssessment) => m.mod.kind === 'prefix' || m.mod.kind === 'suffix' || m.mod.kind === 'unknown'
+
+/** Build the final, rounded, consistent estimate from a raw centre and a range multiplier pair. */
+function finish(
+  raw: number,
+  lowMul: number,
+  highMul: number,
+  div: number,
+  confidence: ListingConfidence,
+  basis: string,
+  notes: string[],
+): ListingEstimate {
+  const centre = finitePos(raw) ? raw : 1
+  let listIn: ListingEstimate['listIn'] = centre >= 0.75 * div ? 'divine-orb' : 'exalted-orb'
+  let suggestExalts: number
+  let noteAmount: number
+  if (listIn === 'divine-orb') {
+    noteAmount = roundDivines(centre / div)
+    suggestExalts = noteAmount * div
+    if (suggestExalts < 0.75 * div) {
+      // rounding pushed it back below the threshold; list in exalts instead
+      listIn = 'exalted-orb'
+      noteAmount = roundExalts(centre)
+      suggestExalts = noteAmount
+    }
+  } else {
+    noteAmount = roundExalts(centre)
+    suggestExalts = noteAmount
+  }
+  let lowExalts = roundExalts(centre * lowMul)
+  let highExalts = roundExalts(centre * highMul)
+  if (lowExalts > suggestExalts) lowExalts = Math.max(1, Math.floor(suggestExalts))
+  if (highExalts < suggestExalts) highExalts = Math.ceil(suggestExalts)
+  if (lowExalts > suggestExalts) lowExalts = suggestExalts
+  if (confidence !== 'market' && highExalts <= lowExalts) highExalts = roundExalts(Math.max(suggestExalts, lowExalts) * 2)
+  const note = `~price ${fmtNum(noteAmount)} ${listIn === 'divine-orb' ? 'divine' : 'exalted'}`
+  return { lowExalts, highExalts, suggestExalts, listIn, note, confidence, basis, notes }
+}
+
+/** Returns undefined when the item should not be listed at all (e.g. vendor trash, currency stacks). */
+export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot): ListingEstimate | undefined {
+  const item = analysis?.item
+  if (!item) return undefined
+  if (item.rarity === 'Currency' || item.rarity === 'Gem' || item.rarity === 'Unknown') return undefined
+  if (analysis.verdict === 'vendor') return undefined
+
+  const div = divineRate(prices)
+  const score = clamp(Number.isFinite(analysis.score) ? analysis.score : 0, 0, 100)
+  const notes: string[] = []
+  const mods = Array.isArray(analysis.mods) ? analysis.mods : []
+
+  // ---- Uniques ------------------------------------------------------------
+  if (item.rarity === 'Unique') {
+    const market = lookupUniquePrice(item.name, prices)
+    if (market !== undefined) {
+      const centre = market.exalts * 0.95 // slight undercut to sell fast
+      if (item.corrupted) notes.push('Corrupted: the implicit / corruption outcome swings the price a lot — compare with trade listings.')
+      if (item.mirrored) notes.push('Mirrored: cannot be modified further; some buyers avoid these.')
+      if (prices.isFallback) notes.push('Currency values are built-in estimates, not live data.')
+      return finish(centre, 0.8 / 0.95, 1.1 / 0.95, div, 'market', `poe.ninja price for ${market.name}`, notes)
+    }
+    let centre = scoreToExalts(score, div)
+    if (item.corrupted) {
+      centre *= 0.6
+      notes.push('Corrupted: the implicit / corruption outcome swings the price a lot.')
+    }
+    if (item.mirrored) notes.push('Mirrored: cannot be modified further; some buyers avoid these.')
+    notes.push(`No market price found for ${item.name ?? 'this unique'} — check trade before listing.`)
+    if (prices.isFallback) notes.push('Currency values are built-in estimates, not live data.')
+    return finish(centre, 0.4, 2.5, div, 'rough', `Rough guess from roll quality (score ${score}); no market data for this unique`, notes)
+  }
+
+  // ---- Rare / Magic / Normal ----------------------------------------------
+  const affixes = mods.filter(isAffix)
+  const great = affixes.filter((m) => m.rating === 'great')
+  const good = affixes.filter((m) => m.rating === 'good')
+  const unknown = affixes.filter((m) => m.rating === 'unknown')
+  const rough = item.unidentified || (affixes.length > 0 && unknown.length * 2 > affixes.length)
+
+  let centre = scoreToExalts(score, div)
+
+  // great mods are what buyers pay for; the score already rewards them, so this bump is modest
+  centre *= 1 + 0.15 * Math.min(great.length, 4)
+  // good mods: smaller bump
+  centre *= 1 + 0.08 * Math.min(good.length, 6)
+  // how well the good/great mods rolled: 0.75x (bottom rolls) .. 1.25x (perfect rolls)
+  const rqs = [...great, ...good].map((m) => m.rollQuality).filter((x): x is number => typeof x === 'number' && Number.isFinite(x))
+  if (rqs.length) {
+    const mean = rqs.reduce((a, b) => a + b, 0) / rqs.length
+    centre *= 0.75 + 0.5 * clamp(mean / 100, 0, 1)
+  }
+  // crafting base value
+  const ilvl = item.itemLevel
+  const baseValue = (item.rarity === 'Normal' || item.rarity === 'Magic') && finitePos(ilvl) && ilvl >= 81 && !item.corrupted
+  if (baseValue) {
+    centre = Math.max(centre * 1.3, 5)
+    notes.push(`Item level ${ilvl}: valuable as a crafting base.`)
+  }
+  if (item.corrupted) {
+    centre *= 0.6
+    notes.push('Corrupted: buyers pay less because it cannot be crafted further.')
+  }
+  if (item.mirrored) notes.push('Mirrored: cannot be modified further; price as-is.')
+  if (item.unidentified) notes.push('Unidentified: identify it first — the price depends entirely on the mods.')
+
+  const parts: string[] = []
+  if (great.length) parts.push(`${great.length} great`)
+  if (good.length) parts.push(`${good.length} good`)
+  const lastCount = good.length || great.length
+  const modsText = parts.length ? `${parts.join(' and ')} mod${lastCount === 1 ? '' : 's'}` : 'its mods'
+  const basis = item.unidentified
+    ? `Rough guess for an unidentified ${item.rarity.toLowerCase()} item (score ${score})`
+    : rough
+      ? `Rough guess from score ${score}; most mods could not be matched`
+    : baseValue && !great.length && !good.length
+      ? `Estimated from base and item level ${ilvl} (score ${score})`
+      : `Estimated from ${modsText} (score ${score})`
+
+  notes.push(CHECK_TRADE)
+  if (prices.isFallback) notes.push('Currency values are built-in estimates, not live data.')
+
+  return rough
+    ? finish(centre, 0.4, 2.5, div, 'rough', basis, notes)
+    : finish(centre, 0.6, 1.7, div, 'estimate', basis, notes)
+}

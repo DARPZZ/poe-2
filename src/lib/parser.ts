@@ -180,7 +180,9 @@ export function matchBase(line: string): BaseHit | undefined {
 
   // Fuzzy: compare word windows (squashed, so glued/split words still line up).
   const words = n.split(' ')
-  let best: { e: BaseEntry; sim: number; d: number; from: number; to: number } | undefined
+  // Rank by matched characters (base length minus edits) so a candidate covering more of the line
+  // wins: "Sapphlre Rlng" -> "Sapphire Ring" (12-2=10) beats the Jewel "Sapphire" (8-1=7).
+  let best: { e: BaseEntry; sim: number; d: number; gain: number; from: number; to: number } | undefined
   for (const e of entries) {
     if (e.squashed.length < 5) continue // too short to fuzz safely ("Ruby", "Ring")
     for (let len = Math.max(1, e.words - 1); len <= Math.min(words.length, e.words + 1); len++) {
@@ -192,8 +194,9 @@ export function matchBase(line: string): BaseHit | undefined {
         if (d > maxD) continue
         const sim = 1 - d / Math.max(win.length, e.squashed.length)
         if (sim < 0.8) continue
-        if (!best || sim > best.sim || (sim === best.sim && e.squashed.length > best.e.squashed.length)) {
-          best = { e, sim, d, from: s, to: s + len }
+        const gain = e.squashed.length - d
+        if (!best || gain > best.gain || (gain === best.gain && (d < best.d || (d === best.d && sim > best.sim)))) {
+          best = { e, sim, d, gain, from: s, to: s + len }
         }
       }
     }
@@ -640,7 +643,8 @@ function applyNameLines(item: ParsedItem, names: string[], fromHeader: boolean):
       if (f1 || !f0) {
         item.rarity = 'Rare'
         item.name = l0
-        item.baseType = f1?.base && f1.exact ? f1.base : l1
+        // Use the canonical base name for exact and OCR-mangled (fuzzy) matches alike.
+        item.baseType = f1?.base ?? l1
       } else {
         item.baseType = f0.base
         item.name = l0
@@ -704,7 +708,9 @@ export function parseItemText(text: string): ParsedItem {
   if (isCopied) {
     while (startIdx < first.length && names.length < 2) names.push(first[startIdx++])
   } else {
-    while (startIdx < first.length && names.length < 2 && isNameLine(first[startIdx]) && !matchMod(first[startIdx], 'Unknown')) {
+    // Waystone lines carry a tier number, which isNameLine() rejects; accept them explicitly.
+    const isHeaderLine = (l: string) => (isNameLine(l) || !!waystoneIn(l)) && !matchMod(l, 'Unknown')
+    while (startIdx < first.length && names.length < 2 && isHeaderLine(first[startIdx])) {
       names.push(first[startIdx++])
     }
   }
@@ -727,6 +733,8 @@ export function parseItemText(text: string): ParsedItem {
       state.inReq = false
       // Property lines (Armour: 123, Spirit: 100...) — skip, but don't confuse with mods.
       if (isPropertyLine(line) && !matchMod(line, item.itemClass)) continue
+      // Usage/flavour text ("Right click to...", "Place into...") is neither a mod nor a property.
+      if (isDescriptionLine(line) && !matchMod(line, item.itemClass)) continue
       const built = buildMod(line, item, adv)
       if (built) {
         ;(built.implicitSide ? item.implicits : item.explicits).push(built.mod)

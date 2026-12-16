@@ -1,9 +1,11 @@
 import './styles.css'
-import { useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useAppraisal, type Appraisal } from '../../hooks/useAppraisal'
 import { TRADE_HOME, usePriceCheck } from '../../hooks/usePriceCheck'
+import type { TradeBreadth } from '../../lib/trade-link'
 import { formatExalts, priceAgeHours, type PriceSnapshot } from '../../lib/prices'
 import { getCurrency } from '../../data/currency'
+import { estimateListingPrice, type ListingConfidence, type ListingEstimate } from '../../lib/listing-price'
 import type { Analysis, CraftStep, ModAssessment, Rarity, ShoppingItem, Verdict } from '../../lib/types'
 
 // Fonts load via <link>: a CSS @import placed after Tailwind's expanded rules would be ignored.
@@ -345,6 +347,7 @@ function Results({ analysis, prices }: { analysis: Analysis; prices: PriceSnapsh
   const title = item.name ?? item.baseType ?? 'Unnamed item'
   const subtitle = item.name ? item.baseType : undefined
   const meta = [item.rarity !== 'Unknown' ? item.rarity : undefined, item.itemClass !== 'Unknown' ? item.itemClass : undefined, item.itemLevel ? `item level ${item.itemLevel}` : undefined].filter(Boolean)
+  const listing = useMemo(() => estimateListingPrice(analysis, prices), [analysis, prices])
 
   return (
     <article className="flex flex-col gap-10" aria-labelledby="item-name">
@@ -378,6 +381,8 @@ function Results({ analysis, prices }: { analysis: Analysis; prices: PriceSnapsh
           <SlotGauge label="Open suffixes" n={analysis.openSuffixes} />
         </div>
       </section>
+
+      {listing && <ListingPrice estimate={listing} prices={prices} ifSoldNow={analysis.verdict === 'craft'} />}
 
       {analysis.warnings.length > 0 && (
         <section aria-labelledby="warn-h" className="border-l-4 border-ember bg-[#2a1712] px-5 py-4">
@@ -520,6 +525,93 @@ function ModRow({ m }: { m: ModAssessment }) {
   )
 }
 
+const CONFIDENCE: Record<ListingConfidence, { label: string; chip: string }> = {
+  market: { label: 'Market price', chip: 'bg-quench text-graphite' },
+  estimate: { label: 'Estimate', chip: 'bg-[#4a3220] text-heat border border-molten/50' },
+  rough: { label: 'Rough guess', chip: 'bg-slag text-ash border border-dashed border-steel' },
+}
+
+function ListingPrice({ estimate, prices, ifSoldNow }: { estimate: ListingEstimate; prices: PriceSnapshot; ifSoldNow: boolean }) {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  // Respect the estimator's chosen currency: only allow divine formatting when it says to list in divines.
+  const div = estimate.listIn === 'divine-orb' ? prices.divineInExalts : undefined
+  const fmt = (n: number) => formatExalts(n, div)
+  const conf = CONFIDENCE[estimate.confidence]
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(estimate.note)
+      setCopied(true)
+      window.clearTimeout(timer.current)
+      timer.current = window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // Clipboard blocked: the note is visible and selectable, so fail quietly.
+    }
+  }
+
+  return (
+    <section aria-labelledby="list-h" className="ingot rounded-sm p-5 pl-6 sm:p-6 sm:pl-7">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 id="list-h" className="font-display text-2xl uppercase leading-none text-ash sm:text-3xl">
+          {ifSoldNow ? 'If you sell it now' : 'List it for'}
+        </h3>
+        <span className={`rounded-sm px-2.5 py-1 font-cond text-sm font-bold uppercase tracking-wide ${conf.chip}`}>
+          {conf.label}
+        </span>
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-end gap-x-6 gap-y-2">
+        <p className="heat-text readout-glow font-display text-6xl leading-[0.9] tabular-nums sm:text-7xl">
+          {fmt(estimate.suggestExalts)}
+        </p>
+        <p className="pb-1 font-cond text-lg font-semibold text-steel">
+          Range <span className="text-ash tabular-nums">{fmt(estimate.lowExalts)} – {fmt(estimate.highExalts)}</span>
+        </p>
+      </div>
+
+      <p className="mt-4 leading-relaxed text-ash">{estimate.basis}</p>
+      {estimate.notes.length > 0 && (
+        <ul className="mt-3 space-y-1.5">
+          {estimate.notes.map((n) => (
+            <li key={n} className="flex gap-3 text-sm text-ash/90">
+              <span aria-hidden className="mt-2 h-1.5 w-3 shrink-0 bg-molten" />
+              {n}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="mt-5 flex flex-wrap items-stretch gap-2">
+        <code className="min-w-0 flex-1 basis-56 break-all rounded-sm border border-iron bg-[#0f0e11] px-3 py-2.5 font-mono text-base text-whitehot">
+          {estimate.note}
+        </code>
+        <button
+          type="button"
+          onClick={() => void copy()}
+          className="rounded-sm bg-gradient-to-b from-heat to-molten px-5 py-2.5 font-cond text-lg font-bold text-graphite hover:from-whitehot hover:to-heat"
+        >
+          {copied ? 'Copied' : 'Copy note'}
+        </button>
+        <span aria-live="polite" className="sr-only">{copied ? 'Price note copied to clipboard' : ''}</span>
+      </div>
+      <p className="mt-2 text-sm text-steel">Use it as the item's price note in a public stash tab.</p>
+
+      {estimate.confidence !== 'market' && (
+        <p className="mt-3 text-sm text-ash">
+          This is not a live market price.{' '}
+          <a href="#trade-check" className="underline decoration-molten decoration-2 underline-offset-4 hover:text-heat">
+            Price check it on trade
+          </a>{' '}
+          before you list it.
+        </p>
+      )}
+    </section>
+  )
+}
+
 function ShoppingList({ items, prices }: { items: ShoppingItem[]; prices: PriceSnapshot }) {
   const costOf = (it: ShoppingItem) => {
     const each = prices.exalts[it.currency]
@@ -621,16 +713,48 @@ function CraftPlan({ steps, prices }: { steps: CraftStep[]; prices: PriceSnapsho
   )
 }
 
+const BREADTHS: { id: TradeBreadth; label: string; hint: string }[] = [
+  { id: 'exact', label: 'Exact', hint: 'Exact: all your mods at ~90% of your rolls, same base type — closest matches, fewest listings.' },
+  { id: 'similar', label: 'Similar', hint: 'Similar: your best mods at ~75% of your rolls, filler mods unticked — more listings to compare.' },
+  { id: 'broad', label: 'Broad', hint: 'Broad: only your top 2–3 mods at ~60%, any base of this kind — the most listings, a rough price floor.' },
+]
+
 function TradeBlock({ analysis, prices }: { analysis: Analysis; prices: PriceSnapshot }) {
   const { priceCheck, busy, failed } = usePriceCheck()
+  const [breadth, setBreadth] = useState<TradeBreadth>('similar')
+  const hintId = useId()
+  const current = BREADTHS.find((b) => b.id === breadth) ?? BREADTHS[1]
+
   return (
-    <section aria-labelledby="trade-h" className="steel rounded-sm p-5 sm:p-6">
+    <section id="trade-check" aria-labelledby="trade-h" className="steel scroll-mt-6 rounded-sm p-5 sm:p-6">
       <SectionHead id="trade-h">Check the market</SectionHead>
+      <div className="mt-4">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span className="font-cond text-base font-semibold text-steel" aria-hidden>Search:</span>
+          <div role="group" aria-label="Search breadth" aria-describedby={hintId} className="inline-flex rounded-sm bg-[#0f0e11] p-1 ring-1 ring-iron">
+            {BREADTHS.map((b) => {
+              const on = b.id === breadth
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => setBreadth(b.id)}
+                  className={`min-h-11 rounded-sm px-4 font-cond text-base font-bold ${on ? 'bg-heat text-graphite' : 'text-ash hover:bg-slag hover:text-heat'}`}
+                >
+                  {b.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+        <p id={hintId} className="mt-2 text-sm text-steel">{current.hint}</p>
+      </div>
       <div className="mt-4 flex flex-wrap items-center gap-4">
         <button
           type="button"
           disabled={busy}
-          onClick={() => void priceCheck(analysis.item, prices.isFallback ? undefined : prices.league)}
+          onClick={() => void priceCheck(analysis.item, prices.isFallback ? undefined : prices.league, { breadth, assessments: analysis.mods })}
           className="rounded-sm bg-gradient-to-b from-heat to-molten px-6 py-3 font-cond text-xl font-bold text-graphite hover:from-whitehot hover:to-heat disabled:opacity-60"
         >
           {busy ? 'Opening trade search…' : 'Price check this item'}
