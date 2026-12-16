@@ -1,8 +1,7 @@
 # Refreshes public/prices.json from poe.ninja (fallback poe2scout) every 2 days,
 # commits it if changed, then builds and deploys the site to GitHub Pages.
 # One-time setup: repo Settings -> Pages -> Source = "GitHub Actions".
-# NOTE: if the repo is not <user>.github.io, set `base: '/<repo-name>/'` in vite.config.ts
-# so assets and prices.json resolve under the Pages sub-path (handled by the integrator).
+# The build sets VITE_BASE=/<repo-name>/ so assets and prices.json resolve under the Pages sub-path.
 # Optional: repo variable POE2_LEAGUE pins a league; otherwise poe.ninja's current league is used.
 name: Update prices & deploy
 
@@ -64,6 +63,9 @@ jobs:
           echo "::warning::Could not push updated prices.json after 5 attempts; deploying anyway"
 
       - run: npm run build
+        env:
+          # Pages serves this repo under /<repo-name>/, so assets must be built for that path.
+          VITE_BASE: /${{ github.event.repository.name }}/
 
       - uses: actions/configure-pages@v5
 
