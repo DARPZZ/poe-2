@@ -1,10 +1,10 @@
-﻿import './styles.css'
+import './styles.css'
 import { useId, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { useAppraisal, type Appraisal } from '../../hooks/useAppraisal'
 import { TRADE_HOME, usePriceCheck } from '../../hooks/usePriceCheck'
 import { formatExalts, priceAgeHours, type PriceSnapshot } from '../../lib/prices'
 import { getCurrency } from '../../data/currency'
-import type { Analysis, CraftStep, ModAssessment, Rarity, Verdict } from '../../lib/types'
+import type { Analysis, CraftStep, ModAssessment, Rarity, ShoppingItem, Verdict } from '../../lib/types'
 
 // Fonts load via <link>: a CSS @import placed after Tailwind's expanded rules would be ignored.
 const FONTS = 'https://fonts.googleapis.com/css2?family=Anton&family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700&display=swap'
@@ -46,7 +46,7 @@ const RATING_CHIP: Record<ModAssessment['rating'], string> = {
 
 export default function App() {
   const a = useAppraisal()
-  const hasItem = Boolean(a.imageUrl)
+  const hasItem = a.hasItem
 
   return (
     <div className="forge-root flex flex-col">
@@ -59,7 +59,7 @@ export default function App() {
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 pb-16 pt-6 sm:px-8">
-        {hasItem ? <Workbench a={a} /> : <Crucible onFile={a.submitImage} error={a.error} />}
+        {hasItem ? <Workbench a={a} /> : <Crucible a={a} />}
       </main>
 
       <footer className="border-t border-iron px-4 py-5 text-center text-sm text-steel sm:px-8">
@@ -152,7 +152,9 @@ const EMBERS = [
   { left: '93%', delay: '1.8s', drift: '-12px' },
 ]
 
-function Crucible({ onFile, error }: { onFile: (f: Blob) => void; error?: string }) {
+function Crucible({ a }: { a: Appraisal }) {
+  const onFile = a.submitImage
+  const error = a.error
   const { hot, handlers } = useDropTarget(onFile)
   return (
     <section aria-labelledby="drop-title" className="flex min-h-[calc(100dvh-11rem)] flex-col">
@@ -176,26 +178,46 @@ function Crucible({ onFile, error }: { onFile: (f: Blob) => void; error?: string
           {hot ? 'Let it go' : <>Drop your<br />loot</>}
         </h1>
         <p className="mt-6 max-w-md text-lg text-ash">
-          Drop a screenshot of your item here. We read the tooltip, score it and tell you whether to sell, craft or vendor it.
+          Hover an item in game and press <Kbd>Ctrl</Kbd> + <Kbd>C</Kbd>, then come back here and press{' '}
+          <Kbd>Ctrl</Kbd> + <Kbd>V</Kbd>. We score it and tell you whether to sell, craft or vendor it.
         </p>
         <div className="mt-8 flex flex-col items-center gap-3">
+          {a.autoRead ? (
+            <p className="rounded-sm border border-molten/60 px-5 py-3 font-cond text-lg font-semibold text-heat">
+              Auto-read is on: copy an item in game, then just switch back here.
+            </p>
+          ) : (
+            a.canAutoRead && (
+              <button
+                type="button"
+                onClick={() => void a.enableAutoRead()}
+                className="rounded-sm bg-gradient-to-b from-heat to-molten px-7 py-3.5 font-cond text-xl font-bold text-graphite shadow-[0_0_24px_rgb(255_138_31/0.35)] hover:from-whitehot hover:to-heat"
+              >
+                Read copied items automatically
+              </button>
+            )
+          )}
           <FilePicker
             onFile={onFile}
             label="Choose a screenshot"
-            className="rounded-sm bg-gradient-to-b from-heat to-molten px-7 py-3.5 font-cond text-xl font-bold text-graphite shadow-[0_0_24px_rgb(255_138_31/0.35)] hover:from-whitehot hover:to-heat"
+            className="rounded-sm border border-iron px-5 py-2.5 font-cond text-lg font-semibold text-steel hover:border-molten hover:text-ash"
           />
           <p className="text-base text-ash">
-            or press <kbd className="rounded-sm border border-steel/60 bg-slag px-1.5 py-0.5 font-cond font-semibold">Ctrl</kbd>
-            {' + '}
-            <kbd className="rounded-sm border border-steel/60 bg-slag px-1.5 py-0.5 font-cond font-semibold">V</kbd> to paste a screenshot
+            No copied text? Drop or paste a screenshot instead.
           </p>
         </div>
         <p className="mt-8 max-w-sm text-sm text-steel">
-          Best results with a tight crop of just the item tooltip.
+          Copied text is exact and instant. Screenshots work best as a tight crop of just the tooltip.
         </p>
       </div>
       {error && <ErrorPlate message={error} />}
     </section>
+  )
+}
+
+function Kbd({ children }: { children: ReactNode }) {
+  return (
+    <kbd className="rounded-sm border border-steel/60 bg-slag px-1.5 py-0.5 font-cond font-semibold">{children}</kbd>
   )
 }
 
@@ -216,11 +238,15 @@ function Workbench({ a }: { a: Appraisal }) {
     <div className="grid gap-6 lg:grid-cols-[17rem_1fr] lg:gap-8">
       <aside className="flex flex-col gap-4 lg:sticky lg:top-6 lg:self-start">
         <div {...handlers} data-hot={hot} className="crucible rounded-sm p-3">
-          <img
-            src={a.imageUrl}
-            alt="Your item screenshot"
-            className="mx-auto max-h-72 w-full rounded-[2px] object-contain"
-          />
+          {a.imageUrl ? (
+            <img
+              src={a.imageUrl}
+              alt="Your item screenshot"
+              className="mx-auto max-h-72 w-full rounded-[2px] object-contain"
+            />
+          ) : (
+            <p className="px-2 py-6 text-center font-cond text-lg font-semibold text-ash">Item text pasted from the game</p>
+          )}
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -232,11 +258,11 @@ function Workbench({ a }: { a: Appraisal }) {
           </button>
           <FilePicker
             onFile={a.submitImage}
-            label="Replace image"
+            label="Use an image"
             className="rounded-sm border border-iron px-4 py-2.5 font-cond text-lg font-semibold text-steel hover:border-molten hover:text-ash"
           />
         </div>
-        <p className="text-sm text-steel">Drop a new image on the preview or press Ctrl+V to swap it.</p>
+        <p className="text-sm text-steel">Copy another item in game and press Ctrl+V to swap it, or drop an image here.</p>
         {!a.scan.busy && (a.scannedText || a.analysis) && <FixText a={a} />}
       </aside>
 
@@ -361,6 +387,8 @@ function Results({ analysis, prices }: { analysis: Analysis; prices: PriceSnapsh
           </ul>
         </section>
       )}
+
+      {analysis.shoppingList.length > 0 && <ShoppingList items={analysis.shoppingList} prices={prices} />}
 
       <div className="grid gap-10 xl:grid-cols-2 xl:gap-8">
         <ModTable analysis={analysis} />
@@ -489,6 +517,46 @@ function ModRow({ m }: { m: ModAssessment }) {
         </p>
       </div>
     </li>
+  )
+}
+
+function ShoppingList({ items, prices }: { items: ShoppingItem[]; prices: PriceSnapshot }) {
+  const costOf = (it: ShoppingItem) => {
+    const each = prices.exalts[it.currency]
+    return each === undefined ? undefined : each * it.count
+  }
+  const total = items.filter((it) => !it.optional).reduce((sum, it) => sum + (costOf(it) ?? 0), 0)
+  return (
+    <section aria-labelledby="shop-h" className="steel rounded-sm p-5 sm:p-6">
+      <SectionHead
+        id="shop-h"
+        aside={
+          <p className="text-right font-cond text-base text-steel">
+            About <span className="text-xl font-bold text-heat">{formatExalts(total, prices.divineInExalts)}</span>
+          </p>
+        }
+      >
+        Bring these items
+      </SectionHead>
+      <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+        {items.map((it) => {
+          const name = getCurrency(it.currency)?.name ?? it.currency
+          const cost = costOf(it)
+          return (
+            <li key={it.currency} className={`border-l-4 bg-slag px-4 py-3 ${it.optional ? 'border-iron' : 'border-heat'}`}>
+              <p className="flex flex-wrap items-baseline justify-between gap-x-3 font-cond text-lg font-semibold text-whitehot">
+                <span>
+                  <span className="text-heat">{it.count}×</span> {name}
+                  {it.optional && <span className="ml-2 text-sm font-medium text-steel">optional</span>}
+                </span>
+                {cost !== undefined && <span className="text-base text-ash">{formatExalts(cost, prices.divineInExalts)}</span>}
+              </p>
+              <p className="mt-0.5 text-sm text-steel">{it.why}</p>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }
 

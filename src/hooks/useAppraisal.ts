@@ -1,5 +1,6 @@
 // All app behaviour in one hook, so designs are presentation only.
-// Input is a picture of an item: file picker, drag and drop, or Ctrl+V of an image.
+// Input is either item text copied in game (hover + Ctrl+C, then Ctrl+V here), or a
+// picture of an item: file picker, drag and drop, or Ctrl+V of an image.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { recognizeImage } from '../lib/ocr'
 import { parseItemText } from '../lib/parser'
@@ -18,6 +19,8 @@ const IDLE: ScanState = { busy: false, progress: 0, status: '' }
 
 export function useAppraisal() {
   const [imageUrl, setImageUrl] = useState<string>()
+  /** True once an item (image or pasted text) has been handed in. */
+  const [hasItem, setHasItem] = useState(false)
   const [scan, setScan] = useState<ScanState>(IDLE)
   /** Text the scanner read; the user may correct misreads and call reanalyse(). */
   const [scannedText, setScannedText] = useState('')
@@ -55,6 +58,7 @@ export function useAppraisal() {
       return
     }
     const id = ++run.current
+    setHasItem(true)
     setImageUrl(URL.createObjectURL(blob))
     setAnalysis(undefined)
     setError(undefined)
@@ -77,7 +81,17 @@ export function useAppraisal() {
     }
   }, [analyse])
 
-  // Ctrl+V anywhere: if the clipboard holds an image, scan it.
+  /** Hand in item text copied in game (Ctrl+C over an item). Exact, instant, no OCR. */
+  const submitText = useCallback((text: string) => {
+    run.current++
+    setHasItem(true)
+    setImageUrl(undefined)
+    setScan(IDLE)
+    setScannedText(text)
+    analyse(text)
+  }, [analyse])
+
+  // Ctrl+V anywhere: an image is scanned; copied item text is analysed directly.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const file = Array.from(e.clipboardData?.items ?? [])
@@ -86,14 +100,78 @@ export function useAppraisal() {
       if (file) {
         e.preventDefault()
         void submitImage(file)
+        return
+      }
+      // Leave text pastes into form fields (e.g. the correction box) alone.
+      const t = e.target as HTMLElement | null
+      if (t?.closest('input, textarea, [contenteditable="true"]')) return
+      const text = e.clipboardData?.getData('text/plain') ?? ''
+      if (looksLikeItemText(text)) {
+        e.preventDefault()
+        submitText(text.replace(/\r\n?/g, '\n'))
       }
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [submitImage])
+  }, [submitImage, submitText])
+
+  // Auto-read: once the browser allows clipboard reading, an item copied in game
+  // shows up as soon as the user switches back to this tab. No keys pressed here.
+  const lastClip = useRef('')
+  const [autoRead, setAutoRead] = useState(false)
+  const checkClipboard = useCallback(async () => {
+    try {
+      const text = await navigator.clipboard.readText()
+      if (text !== lastClip.current && looksLikeItemText(text)) {
+        lastClip.current = text
+        submitText(text.replace(/\r\n?/g, '\n'))
+      }
+      return true
+    } catch {
+      return false
+    }
+  }, [submitText])
+
+  useEffect(() => {
+    let alive = true
+    // Only read without asking if permission was already given; never prompt on load.
+    navigator.permissions
+      ?.query({ name: 'clipboard-read' as PermissionName })
+      .then((st) => {
+        if (!alive) return
+        setAutoRead(st.state === 'granted')
+        st.onchange = () => setAutoRead(st.state === 'granted')
+      })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
+
+  useEffect(() => {
+    if (!autoRead) return
+    const onFocus = () => { if (document.visibilityState === 'visible') void checkClipboard() }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onFocus)
+    onFocus()
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onFocus)
+    }
+  }, [autoRead, checkClipboard])
+
+  /** Button handler: asks the browser for clipboard access (one-time prompt) and reads now. */
+  const enableAutoRead = useCallback(async () => {
+    const ok = await checkClipboard()
+    setAutoRead(ok)
+    if (!ok) setError('Your browser blocked clipboard access. You can still press Ctrl+V here after copying.')
+    return ok
+  }, [checkClipboard])
+
+  /** Readable from the browser at all (Chrome/Edge yes; some browsers only allow Ctrl+V). */
+  const canAutoRead = typeof navigator !== 'undefined' && !!navigator.clipboard?.readText
 
   const reset = useCallback(() => {
     run.current++
+    setHasItem(false)
     setImageUrl(undefined)
     setScan(IDLE)
     setScannedText('')
@@ -102,6 +180,7 @@ export function useAppraisal() {
   }, [])
 
   return {
+    hasItem,
     imageUrl,
     scan,
     scannedText,
@@ -113,8 +192,17 @@ export function useAppraisal() {
     prices,
     pricesLoading,
     submitImage,
+    submitText,
+    autoRead,
+    canAutoRead,
+    enableAutoRead,
     reset,
   }
+}
+
+/** PoE 2's Ctrl+C item text starts with "Item Class:" and has a "Rarity:" line. */
+export function looksLikeItemText(text: string): boolean {
+  return /^\s*(Item Class|Rarity):/im.test(text) && text.includes('--------')
 }
 
 export type Appraisal = ReturnType<typeof useAppraisal>

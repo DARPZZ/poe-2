@@ -21,7 +21,7 @@
  *  - Vaal: corrupts with unpredictable outcome; item can no longer be modified.
  */
 import type {
-  Analysis, CraftStep, ItemClass, ModAssessment, ModDef, ModKind, ParsedItem, ParsedMod, Verdict,
+  Analysis, CraftStep, ItemClass, ModAssessment, ModDef, ModKind, ParsedItem, ParsedMod, ShoppingItem, Verdict,
 } from './types'
 import { MODS, modsForClass } from '../data/mods'
 import { getCurrency } from '../data/currency'
@@ -292,14 +292,106 @@ function qualityCurrency(cls: ItemClass): [string, string] | undefined {
   return undefined
 }
 
-/** Pick an essence that fits the item's direction. Ids follow 'essence-of-x'. */
-function essenceFor(item: ParsedItem, arch?: Archetype): [string, string] {
-  const name = arch?.name ?? ''
-  if (/minion|spell|caster/i.test(name) || CASTER_CLASSES.includes(item.itemClass)) return ['essence-of-sorcery', 'Essence of Sorcery']
-  if (/physical|attack/i.test(name) || WEAPON_CLASSES.includes(item.itemClass)) return ['essence-of-abrasion', 'Essence of Abrasion']
-  if (/energy shield|evasion|armour/i.test(name)) return ['essence-of-enhancement', 'Essence of Enhancement']
-  if (JEWELLERY_CLASSES.includes(item.itemClass) && /resist/i.test(name)) return ['essence-of-ruin', 'Essence of Ruin']
-  return ['essence-of-the-body', 'Essence of the Body']
+/**
+ * Essences (Magic -> Rare with one guaranteed mod). `match` is tested against ModDef.template
+ * so we only suggest an essence whose mod can actually roll on the item's class.
+ * Ids must exist in data/currency.ts. Order is the tie-break (earlier wins).
+ */
+interface EssenceSpec { id: string; name: string; match: RegExp }
+const ESSENCES: EssenceSpec[] = [
+  { id: 'essence-of-abrasion', name: 'Essence of Abrasion', match: /^Adds # to # Physical Damage/i },
+  { id: 'essence-of-the-body', name: 'Essence of the Body', match: /^\+# to maximum Life$/i },
+  { id: 'essence-of-sorcery', name: 'Essence of Sorcery', match: /^#% increased Spell Damage/i },
+  { id: 'essence-of-command', name: 'Essence of Command', match: /^Allies in your Presence deal #% increased Damage$/i },
+  { id: 'essence-of-haste', name: 'Essence of Haste', match: /^#% increased Attack Speed$/i },
+  { id: 'essence-of-alacrity', name: 'Essence of Alacrity', match: /^#% increased Cast Speed$/i },
+  { id: 'essence-of-enhancement', name: 'Essence of Enhancement', match: /^#% increased (Armour|Evasion|Energy Shield)/i },
+  { id: 'essence-of-seeking', name: 'Essence of Seeking', match: /^#% increased Critical Hit Chance/i },
+  { id: 'essence-of-insulation', name: 'Essence of Insulation', match: /^\+#% to Fire Resistance$/i },
+  { id: 'essence-of-thawing', name: 'Essence of Thawing', match: /^\+#% to Cold Resistance$/i },
+  { id: 'essence-of-grounding', name: 'Essence of Grounding', match: /^\+#% to Lightning Resistance$/i },
+  { id: 'essence-of-ruin', name: 'Essence of Ruin', match: /^\+#% to Chaos Resistance$/i },
+  { id: 'essence-of-flames', name: 'Essence of Flames', match: /^Adds # to # Fire Damage/i },
+  { id: 'essence-of-ice', name: 'Essence of Ice', match: /^Adds # to # Cold Damage/i },
+  { id: 'essence-of-electricity', name: 'Essence of Electricity', match: /^Adds # to # Lightning Damage/i },
+  { id: 'essence-of-the-mind', name: 'Essence of the Mind', match: /^\+# to maximum Mana$/i },
+  { id: 'essence-of-the-infinite', name: 'Essence of the Infinite', match: /^\+# to (Strength|Dexterity|Intelligence|all Attributes)$/i },
+  { id: 'essence-of-opulence', name: 'Essence of Opulence', match: /Rarity of Items found/i },
+  { id: 'essence-of-battle', name: 'Essence of Battle', match: /^\+# to Accuracy Rating$/i },
+]
+
+interface EssencePick { id: string; name: string; gives: string; reason: string }
+
+/** Tags too generic to say two mods "belong together". */
+const GENERIC_TAGS = new Set(['defence', 'utility', 'attack', 'caster', 'elemental', 'regen'])
+
+/**
+ * Pick the essence whose guaranteed mod is worth the most on this item:
+ * it must roll on the item class, not duplicate a present mod group, and it is
+ * boosted when it fits the archetype or shares tags with the good mods already there.
+ */
+function essenceFor(item: ParsedItem, arch: Archetype | undefined, presentGroups: Set<string>, good: Assessed[]): EssencePick | undefined {
+  const pool = modsForClass(item.itemClass)
+  const archTags = arch?.tags ?? []
+  const goodTags = [...new Set(good.flatMap((a) => a.def?.tags ?? []))].filter((t) => !GENERIC_TAGS.has(t))
+  let best: (EssencePick & { score: number }) | undefined
+  for (const e of ESSENCES) {
+    const defs = pool.filter((d) => e.match.test(d.template) && !presentGroups.has(d.group))
+    if (!defs.length) continue
+    const d = defs.reduce((a, b) => (b.value > a.value ? b : a))
+    const fitsArch = archTags.length > 0 && hasTag(d.tags, ...archTags)
+    const fitsMods = !fitsArch && goodTags.length > 0 && hasTag(d.tags, ...goodTags)
+    const score = d.value + (fitsArch ? 3 : fitsMods ? 1.5 : 0)
+    if (best && score <= best.score) continue
+    const cls = item.itemClass === 'Unknown' ? 'this item' : `a ${item.itemClass}`
+    const reason = fitsArch
+      ? `it fits the ${arch!.name} direction`
+      : fitsMods
+        ? 'it pairs with the good mods already on it'
+        : `it is the most valuable guaranteed mod ${cls} can roll that it doesn't already have`
+    best = { id: e.id, name: e.name, gives: d.template, reason, score }
+  }
+  if (!best) return undefined
+  const { score: _score, ...pick } = best
+  return pick
+}
+
+/** Quality added per use of a quality currency, by rarity (PoE 2: 5 / 2 / 1). */
+function qualityPerUse(item: ParsedItem): number {
+  return item.rarity === 'Normal' ? 5 : item.rarity === 'Magic' ? 2 : 1
+}
+
+/** What a step needs bought; `false` = the step names a currency you should NOT use. */
+interface Buy { currency?: string; count?: number; optional?: boolean; why?: string }
+
+/** Short default "why" for the shopping list: first sentence/clause of the step's why. */
+function shortWhy(s: CraftStep): string {
+  const first = s.why.split(/(?<=\.)\s|\s—\s|;\s/)[0].trim()
+  return first.length > 90 ? `${first.slice(0, 87).trimEnd()}...` : first
+}
+
+/** Steps whose title marks them as a side branch: their currency is optional. */
+const OPTIONAL_TITLE = /^(alternative|or\b|optional|later|consider)/i
+
+/** Merge buys by currency id, in order of first use. Required wins over optional; counts add up. */
+function buildShoppingList(buys: Required<Pick<Buy, 'currency' | 'count' | 'optional' | 'why'>>[]): ShoppingItem[] {
+  const out: ShoppingItem[] = []
+  for (const b of buys) {
+    if (b.count <= 0) continue
+    const prev = out.find((x) => x.currency === b.currency)
+    if (prev) {
+      prev.count += b.count
+      if (!b.optional && prev.optional) {
+        delete prev.optional
+        prev.why = b.why
+      }
+      continue
+    }
+    const item: ShoppingItem = { currency: b.currency, count: b.count, why: b.why }
+    if (b.optional) item.optional = true
+    out.push(item)
+  }
+  return out
 }
 
 const canHaveSockets = (cls: ItemClass) => WEAPON_CLASSES.includes(cls) || ARMOUR_CLASSES.includes(cls) || CASTER_CLASSES.includes(cls)
@@ -312,11 +404,33 @@ export function analyzeItem(item: ParsedItem): Analysis {
   const warnings: string[] = []
   const steps: CraftStep[] = []
   const tradeTips: string[] = []
+  const buys: Required<Pick<Buy, 'currency' | 'count' | 'optional' | 'why'>>[] = []
+
+  /**
+   * Push a step and record what to buy for it. By default a step with a currency needs one of it
+   * (optional if the title marks a side branch). Pass `false` for "don't use X" steps, or a list
+   * of buys to set counts or add currencies used alongside (e.g. the Chaos Orb after a Whittling omen).
+   */
+  const add = (s: CraftStep, buy?: Buy | Buy[] | false) => {
+    steps.push(s)
+    if (buy === false) return
+    const list = buy === undefined ? [{}] : Array.isArray(buy) ? buy : [buy]
+    for (const b of list) {
+      const currency = b.currency ?? s.currency
+      if (!currency) continue
+      buys.push({
+        currency,
+        count: b.count ?? 1,
+        optional: b.optional ?? OPTIONAL_TITLE.test(s.title),
+        why: b.why ?? shortWhy(s),
+      })
+    }
+  }
 
   // Non-equipment: nothing to craft here.
   if (item.rarity === 'Currency' || item.rarity === 'Gem') {
     return {
-      item, score: 0, verdict: 'sell-as-is', openPrefixes: 0, openSuffixes: 0, mods: [], steps: [], targetMods: [],
+      item, score: 0, verdict: 'sell-as-is', openPrefixes: 0, openSuffixes: 0, mods: [], steps: [], shoppingList: [], targetMods: [],
       summary: `This looks like a ${item.rarity.toLowerCase()} item, not gear — there's nothing to craft. Sell or use it.`,
       tradeTips: ['Check current exchange rates in the Currency Exchange before selling.'], warnings: [],
     }
@@ -386,7 +500,16 @@ export function analyzeItem(item: ParsedItem): Analysis {
   })()
 
   if (item.unidentified) {
-    steps.push(step(undefined, 'Identify the item', (n) => n, 'Mods are hidden until identified; re-run the analysis afterwards.', 'none'))
+    add(step(undefined, 'Identify the item', (n) => n, 'Mods are hidden until identified; re-run the analysis afterwards.', 'none'))
+  }
+
+  // Essence choice is shared by the Normal and Magic branches.
+  const essenceStep = (title: (n: string) => string, extra: string, risk: CraftStep['risk'], buy?: Buy) => {
+    const ess = essenceFor(item, arch, presentGroups, good)
+    if (!ess) return
+    add(step(ess.id, ess.name, title,
+      `Guarantees "${ess.gives}" — ${ess.reason}. ${extra}`, risk),
+    { why: `Guarantees "${ess.gives}" when going rare`, ...buy })
   }
 
   if (item.mirrored) {
@@ -395,77 +518,89 @@ export function analyzeItem(item: ParsedItem): Analysis {
     verdict = 'sell-as-is'
     if (!item.corrupted) {
       if (avgGoodRoll !== undefined && avgGoodRoll < 60)
-        steps.push(step('divine-orb', 'Divine Orb', (n) => `Reroll values with a ${n}`,
-          'Rolls look below average; a Divine rerolls all numeric values and can noticeably raise the price.', 'low'))
+        add(step('divine-orb', 'Divine Orb', (n) => `Reroll values with a ${n}`,
+          'Rolls look below average; a Divine rerolls all numeric values and can noticeably raise the price.', 'low'),
+        { why: 'Reroll the low values' })
       else
-        steps.push(step('divine-orb', 'Divine Orb', (n) => `Consider a ${n} only if rolls are low`,
-          'Compare your rolls with trade listings; Divine is only worth it on valuable uniques with poor rolls.', 'low'))
-      steps.push(step('vaal-orb', 'Vaal Orb', (n) => `Avoid ${n} unless you're gambling`,
-        'Corrupting is unpredictable (can add an enchant or socket, reroll values, or do nothing) and locks the item forever. Sell the uncorrupted version unless you want the gamble.', 'high'))
+        add(step('divine-orb', 'Divine Orb', (n) => `Consider a ${n} only if rolls are low`,
+          'Compare your rolls with trade listings; Divine is only worth it on valuable uniques with poor rolls.', 'low'),
+        { why: 'Only if the rolls are below what trade listings show' })
+      add(step('vaal-orb', 'Vaal Orb', (n) => `Avoid ${n} unless you're gambling`,
+        'Corrupting is unpredictable (can add an enchant or socket, reroll values, or do nothing) and locks the item forever. Sell the uncorrupted version unless you want the gamble.', 'high'),
+      false)
     } else {
-      steps.push(step(undefined, 'No crafting possible', (n) => n, 'Corrupted uniques cannot be modified — price-check and sell or use it.', 'none'))
+      add(step(undefined, 'No crafting possible', (n) => n, 'Corrupted uniques cannot be modified — price-check and sell or use it.', 'none'))
     }
   } else if (item.corrupted) {
     verdict = score >= 70 ? 'premium' : score >= 40 ? 'sell-as-is' : 'vendor'
-    steps.push(step(undefined, 'No crafting possible', (n) => n,
+    add(step(undefined, 'No crafting possible', (n) => n,
       'Corrupted items cannot be modified with currency. Judge it as-is: list it if the mods are good, otherwise vendor.', 'none'))
   } else if (item.rarity === 'Normal' || (item.rarity === 'Unknown' && affixes.length === 0)) {
     // ---- Normal ----
     if (goodBase) {
       verdict = 'craft'
       const greaterT = (ilvl ?? 0) >= 55
-      const [essId, essName] = essenceFor(item, arch)
-      steps.push(step(greaterT ? 'greater-orb-of-transmutation' : 'orb-of-transmutation',
+      add(step(greaterT ? 'greater-orb-of-transmutation' : 'orb-of-transmutation',
         greaterT ? 'Greater Orb of Transmutation' : 'Orb of Transmutation', (n) => `Make it magic with a ${n}`,
-        `High item level (${ilvl}) means top tiers are possible${greaterT ? '; the Greater version skips weak low-level mods' : ''}.`, 'low'))
-      steps.push(step('orb-of-augmentation', 'Orb of Augmentation', (n) => `Fill the other slot with an ${n}`,
-        'Cheap way to see a second mod before committing a Regal.', 'low'))
-      steps.push(step(essId, essName, (n) => `Alternative: upgrade with ${n} (after transmuting)`,
-        'An essence turns a magic item rare with a guaranteed mod — the most controlled start for this base.', 'low'))
-      steps.push(step('orb-of-alchemy', 'Orb of Alchemy', (n) => `Or gamble straight to rare with an ${n}`,
-        'Fast but fully random — best when you have spare Alchemy orbs.', 'medium'))
+        `High item level (${ilvl}) means top tiers are possible${greaterT ? '; the Greater version skips weak low-level mods' : ''}.`, 'low'),
+      { why: 'Normal -> magic with one mod' })
+      add(step('orb-of-augmentation', 'Orb of Augmentation', (n) => `Fill the other slot with an ${n}`,
+        'Cheap way to see a second mod before committing a Regal.', 'low'),
+      { why: 'Adds the second magic mod' })
+      add(step('regal-orb', 'Regal Orb', (n) => `If either mod is good, ${n} it`,
+        'Makes it rare with a third mod; then Exalt the open slots (re-run the analysis on the result).', 'low'),
+      { why: 'Magic -> rare, keeps both mods' })
+      essenceStep((n) => `Alternative: upgrade with ${n} (instead of Augment + Regal)`,
+        'An essence turns the magic item rare with that mod — the most controlled start for this base.', 'low')
+      add(step('orb-of-alchemy', 'Orb of Alchemy', (n) => `Or gamble straight to rare with an ${n}`,
+        'Fast but fully random — best when you have spare Alchemy orbs.', 'medium'),
+      { why: 'Fast random rare instead of the steps above' })
     } else {
       verdict = 'vendor'
-      steps.push(step(undefined, 'Vendor it', (n) => n,
+      add(step(undefined, 'Vendor it', (n) => n,
         ilvl !== undefined ? `Item level ${ilvl} is too low to roll the mods buyers want.` : 'Plain white items are rarely worth listing.', 'none'))
     }
     if (canHaveSockets(item.itemClass) && goodBase && (item.sockets ?? 0) === 0)
-      steps.push(step('artificers-orb', "Artificer's Orb", (n) => `Add a rune socket with an ${n}`,
-        'Sockets add value for buyers who want to slot runes/soul cores.', 'none', 1))
+      add(step('artificers-orb', "Artificer's Orb", (n) => `Add a rune socket with an ${n}`,
+        'Sockets add value for buyers who want to slot runes/soul cores.', 'none', 1),
+      { why: 'Rune socket — small value add' })
   } else if (item.rarity === 'Magic') {
     // ---- Magic ----
     const rareGroups = presentGroups
     if (good.length >= 2) {
       verdict = 'craft'
       const greaterR = (ilvl ?? 0) >= 75
-      steps.push(step(greaterR ? 'greater-regal-orb' : 'regal-orb', greaterR ? 'Greater Regal Orb' : 'Regal Orb',
+      add(step(greaterR ? 'greater-regal-orb' : 'regal-orb', greaterR ? 'Greater Regal Orb' : 'Regal Orb',
         (n) => `Upgrade to rare with a ${n}`,
         'Two good mods is a great start — make it rare to keep them and add a third.', 'low',
-        hitChance(item, ['prefix', 'suffix'], rareGroups, greaterR ? 35 : 0)))
-      steps.push(step('exalted-orb', 'Exalted Orb', (n) => `Then add mods with ${n}s`,
+        hitChance(item, ['prefix', 'suffix'], rareGroups, greaterR ? 35 : 0)),
+      { why: 'Magic -> rare, keeps both good mods' })
+      add(step('exalted-orb', 'Exalted Orb', (n) => `Then add mods with ${n}s`,
         'Each Exalt adds a random mod; stop once you hit a valuable one and price-check.', 'medium',
-        hitChance(item, ['prefix', 'suffix'], rareGroups)))
+        hitChance(item, ['prefix', 'suffix'], rareGroups)),
+      { count: 3, why: 'One per open slot after the Regal (up to 3)' })
     } else if (good.length === 1 && open > 0) {
       verdict = 'craft'
-      steps.push(step('orb-of-augmentation', 'Orb of Augmentation', (n) => `Add a second mod with an ${n}`,
+      add(step('orb-of-augmentation', 'Orb of Augmentation', (n) => `Add a second mod with an ${n}`,
         `The ${good[0].side} is good and the ${openSides.join('/')} slot is empty — an Aug is nearly free.`, 'low',
-        hitChance(item, openSides, rareGroups)))
-      steps.push(step('regal-orb', 'Regal Orb', (n) => `If the Aug hits, ${n} it`, 'Lock in two good mods as a rare and keep building.', 'low'))
+        hitChance(item, openSides, rareGroups)),
+      { why: `Fills the empty ${openSides.join('/')} slot` })
+      add(step('regal-orb', 'Regal Orb', (n) => `If the Aug hits, ${n} it`, 'Lock in two good mods as a rare and keep building.', 'low'),
+        { why: 'Magic -> rare once the Aug hits' })
     } else if (good.length === 1) {
       verdict = goodBase ? 'craft' : 'sell-as-is'
-      const [essId, essName] = essenceFor(item, arch)
-      steps.push(step('regal-orb', 'Regal Orb', (n) => `${n} anyway`,
+      add(step('regal-orb', 'Regal Orb', (n) => `${n} anyway`,
         'One good mod plus filler: the filler stays, but a Regal + Exalts can still produce a sellable rare.', 'medium',
-        hitChance(item, ['prefix', 'suffix'], rareGroups)))
-      steps.push(step(essId, essName, (n) => `Or upgrade with ${n}`, 'Guarantees one more useful mod when going rare.', 'low'))
+        hitChance(item, ['prefix', 'suffix'], rareGroups)),
+      { why: 'Magic -> rare, keeps the good mod' })
+      essenceStep((n) => `Or upgrade with ${n} instead of the Regal`,
+        'Same upgrade as a Regal, but the new mod is chosen instead of random.', 'low')
     } else {
       verdict = 'vendor'
-      steps.push(step(undefined, 'Vendor it', (n) => n, 'No mod worth keeping and magic items have no cheap reroll.', 'none'))
-      if (goodBase) {
-        const [essId, essName] = essenceFor(item, arch)
-        steps.push(step(essId, essName, (n) => `Or use it as an ${n} base`,
-          'High item level: if you have spare essences, upgrading still gives a guaranteed mod.', 'medium'))
-      }
+      add(step(undefined, 'Vendor it', (n) => n, 'No mod worth keeping and magic items have no cheap reroll.', 'none'))
+      if (goodBase)
+        essenceStep((n) => `Or use it as an ${n} base`,
+          'High item level: if you have spare essences, upgrading still gives one guaranteed useful mod.', 'medium')
     }
   } else if (item.rarity === 'Rare' || item.rarity === 'Unknown') {
     // ---- Rare ----
@@ -475,9 +610,10 @@ export function analyzeItem(item: ParsedItem): Analysis {
     // Fracture first-look: lots of excellent mods → lock one in before risky crafts.
     if (great.length >= 4 || (great.length >= 3 && good.length >= 4 && open > 0)) {
       if (!hasFracture && affixes.length >= 4) {
-        steps.push(step('fracturing-orb', 'Fracturing Orb', (n) => `Consider a ${n} to lock a mod`,
+        add(step('fracturing-orb', 'Fracturing Orb', (n) => `Consider a ${n} to lock a mod`,
           'With this many strong mods, fracturing makes one permanent so further Chaos/Annul crafting is safer. It picks a random mod — chance shown is landing on an excellent one.',
-          'medium', great.length / affixes.length))
+          'medium', great.length / affixes.length),
+        { why: 'Locks a random mod before risky crafting' })
       }
     }
 
@@ -501,18 +637,32 @@ export function analyzeItem(item: ParsedItem): Analysis {
       const chanceT = hitChance(item, omen ? [omen[2]] : openSides, presentGroups, minLvl) ?? chance
 
       if (omen) {
-        steps.push(step(omen[0], omen[1], (n) => `Use an ${n} first`,
-          `Forces the next Exalt onto a ${omen[2]} — that pool has the better hit rate for this item.`, 'none'))
+        const sideOpen = omen[2] === 'prefix' ? openP : openS
+        add(step(omen[0], omen[1], (n) => `Use an ${n} with each Exalt`,
+          `Forces the Exalt onto a ${omen[2]} — that pool has the better hit rate for this item (${pct(omen[2] === 'prefix' ? pChance! : sChance!)} vs ${pct(omen[2] === 'prefix' ? sChance! : pChance!)}).`, 'none'),
+        { count: sideOpen, why: `Forces each Exalt onto a ${omen[2]} (${sideOpen} open)` })
+      } else if (openP && openS && open >= 2 && !strong) {
+        add(step('omen-of-greater-exaltation', 'Omen of Greater Exaltation', (n) => `Optional: an ${n} on the first Exalt`,
+          `Your next Exalt adds two mods at once — a cheap way to fill a low-value item fast. Skip it on items where filler would hurt.`, 'low'),
+        { why: 'One Exalt adds two mods' })
       }
+      const sideNote = !openP || !openS
+        ? ` Only ${openP ? 'prefixes' : 'suffixes'} are open, so the Exalt can only land there — no directional omen needed.`
+        : ''
       const evNote = strong
         ? ` This is a gamble on an already good item: roughly ${chanceT !== undefined ? pct(chanceT) : 'a modest share'} of outcomes add value, the rest add filler that lowers the ceiling. If the current price is already good, selling as-is is the safe EV play.`
         : ' Low risk: the item is cheap now, so any good hit is pure upside.'
-      steps.push(step(exId, exName, (n) => `Add a mod with ${n === 'Exalted Orb' ? 'an' : 'a'} ${n}`,
-        `${open} open slot${open > 1 ? 's' : ''} (${openP}P/${openS}S).${evNote}`, strong ? 'medium' : 'low', chanceT))
+      add(step(exId, exName, (n) => `Add a mod with ${n === 'Exalted Orb' ? 'an' : 'a'} ${n}`,
+        `${open} open slot${open > 1 ? 's' : ''} (${openP}P/${openS}S).${sideNote}${evNote}`, strong ? 'medium' : 'low', chanceT),
+      { count: open, why: `One per open slot (${openP}P/${openS}S)` })
 
       if (badRemovable.length) {
-        steps.push(step('omen-of-whittling', 'Omen of Whittling', (n) => `Later: ${n} + Chaos Orb to replace filler`,
-          'Whittling makes the Chaos Orb remove the lowest-level mod — usually your filler.', 'medium'))
+        add(step('omen-of-whittling', 'Omen of Whittling', (n) => `Later: ${n} + Chaos Orb to replace filler`,
+          'Whittling makes the Chaos Orb remove the lowest-level mod — usually your filler.', 'medium'),
+        [
+          { why: 'Makes the Chaos Orb remove the lowest-level (filler) mod' },
+          { currency: 'chaos-orb', why: 'Swaps the filler mod for a new random one' },
+        ])
       }
     } else if (badRemovable.length && good.length >= 2) {
       // Full (or no good room) but a bad mod is blocking a better item.
@@ -523,16 +673,19 @@ export function analyzeItem(item: ParsedItem): Analysis {
       const whittleHitsBad = lowestMods.length > 0 && lowestMods.every((a) => a.rating === 'filler' || a.rating === 'ok')
       const nMods = removable(affixes).length
       if (whittleHitsBad) {
-        steps.push(step('omen-of-whittling', 'Omen of Whittling', (n) => `Use an ${n}`,
-          'Your weakest mod is also the lowest level, so Whittling will make the Chaos Orb remove exactly it.', 'none'))
-        steps.push(step('chaos-orb', 'Chaos Orb', (n) => `Then a ${n}`,
+        add(step('omen-of-whittling', 'Omen of Whittling', (n) => `Use an ${n}`,
+          'Your weakest mod is also the lowest level, so Whittling will make the Chaos Orb remove exactly it.', 'none'),
+        { why: 'Makes the Chaos Orb remove your weakest (lowest-level) mod' })
+        add(step('chaos-orb', 'Chaos Orb', (n) => `Then a ${n}`,
           'Removes that weak mod and adds a random one — chance shown is the new mod being desirable.', 'medium',
-          hitChance(item, ['prefix', 'suffix'], presentGroups)))
+          hitChance(item, ['prefix', 'suffix'], presentGroups)),
+        { why: 'Swaps the weak mod for a new random one' })
       } else {
-        steps.push(step('chaos-orb', 'Chaos Orb', (n) => `${n} (risky)`,
-          `Removes a random mod: only ${badRemovable.length} of ${nMods} are filler, so it may hit a good one.`, 'high', badRemovable.length / nMods))
+        add(step('chaos-orb', 'Chaos Orb', (n) => `${n} (risky)`,
+          `Removes a random mod: only ${badRemovable.length} of ${nMods} are filler, so it may hit a good one.`, 'high', badRemovable.length / nMods),
+        { count: 3, why: 'Random swaps — expect a few tries' })
       }
-      // Side-targeted annul.
+      // Side-targeted annul: omen + Annulment, then Exalt the freed slot.
       const badSide = badRemovable[0].side
       if (badSide !== 'unknown') {
         const sideMods = removable(affixes).filter((a) => a.side === badSide)
@@ -540,17 +693,26 @@ export function analyzeItem(item: ParsedItem): Analysis {
         const [oid, oname] = badSide === 'prefix'
           ? ['omen-of-sinistral-annulment', 'Omen of Sinistral Annulment']
           : ['omen-of-dextral-annulment', 'Omen of Dextral Annulment']
-        steps.push(step('orb-of-annulment', 'Orb of Annulment', (n) => `Alternative: ${oname} + ${n}`,
-          `${getCurrency(oid)?.name ?? oname} restricts removal to ${badSide}es, raising the odds of hitting the filler; then Exalt the open slot. Can still remove a good mod.`,
-          'high', sideMods.length ? sideBad / sideMods.length : undefined))
+        add(step(oid, oname, (n) => `Alternative: ${n} + Orb of Annulment`,
+          `The omen restricts the Annulment to ${badSide}es (${sideBad} of ${sideMods.length} are filler), raising the odds of hitting the filler. Can still remove a good mod.`,
+          'high', sideMods.length ? sideBad / sideMods.length : undefined),
+        [
+          { why: `Limits the Annulment to ${badSide}es` },
+          { currency: 'orb-of-annulment', why: `Removes a ${badSide} (hopefully the filler)` },
+        ])
+        add(step('exalted-orb', 'Exalted Orb', (n) => `Alternative, then: ${n} the freed ${badSide}`,
+          `Only the ${badSide} slot is open after the Annul, so the Exalt can only land there — no directional omen needed.`, 'medium',
+          hitChance(item, [badSide], presentGroups)),
+        { why: `Refills the freed ${badSide} slot` })
       }
     } else if (open === 0 && good.length >= 3 && avgGoodRoll !== undefined && avgGoodRoll < 50 && filler.length === 0) {
       verdict = 'craft'
-      steps.push(step('divine-orb', 'Divine Orb', (n) => `Reroll values with a ${n}`,
-        `All mods are wanted but rolls are low (avg ${Math.round(avgGoodRoll)}% of range). A Divine rerolls numbers only — no risk to the mods.`, 'low'))
+      add(step('divine-orb', 'Divine Orb', (n) => `Reroll values with a ${n}`,
+        `All mods are wanted but rolls are low (avg ${Math.round(avgGoodRoll)}% of range). A Divine rerolls numbers only — no risk to the mods.`, 'low'),
+      { why: 'Reroll the low values (mods stay)' })
     } else if (open === 0) {
       verdict = score >= 70 ? 'premium' : score >= 35 ? 'sell-as-is' : 'vendor'
-      steps.push(step(undefined, verdict === 'vendor' ? 'Vendor it' : 'Sell as-is', (n) => n,
+      add(step(undefined, verdict === 'vendor' ? 'Vendor it' : 'Sell as-is', (n) => n,
         verdict === 'premium' ? 'Full item with strong mods — crafting further can only lose value. List it.'
           : verdict === 'sell-as-is' ? 'All slots are used and the mods are middling; list it cheaply rather than spending currency.'
             : 'Full of weak mods; not worth the currency to fix.', 'none'))
@@ -558,27 +720,32 @@ export function analyzeItem(item: ParsedItem): Analysis {
       // Open slots but nothing good yet.
       verdict = goodBase ? 'sell-as-is' : 'vendor'
       if (goodBase) {
-        steps.push(step('exalted-orb', 'Exalted Orb', (n) => `Optional: one cheap ${n} gamble`,
+        add(step('exalted-orb', 'Exalted Orb', (n) => `Optional: one cheap ${n} gamble`,
           'Nothing valuable yet but the base has high item level; only worth it if Exalts are cheap for you.', 'medium',
-          hitChance(item, openSides, presentGroups)))
+          hitChance(item, openSides, presentGroups)),
+        { why: 'One cheap gamble on the open slot' })
       }
-      steps.push(step(undefined, 'Vendor it', (n) => n, 'No mods buyers want right now.', 'none'))
+      add(step(undefined, 'Vendor it', (n) => n, 'No mods buyers want right now.', 'none'))
     }
 
     // Unconditional low-risk polish for crafting/selling rares.
     if (verdict !== 'vendor' && avgGoodRoll !== undefined && avgGoodRoll < 40 && !steps.some((s) => s.currency === 'divine-orb') && good.length >= 3)
-      steps.push(step('divine-orb', 'Divine Orb', (n) => `Finish with a ${n}`, 'Good mods with low rolls — a Divine at the end can raise the price.', 'low'))
+      add(step('divine-orb', 'Divine Orb', (n) => `Finish with a ${n}`, 'Good mods with low rolls — a Divine at the end can raise the price.', 'low'),
+        { why: 'Finisher: reroll the low values' })
   }
 
   // Quality & sockets polish for anything we'd sell or craft.
   if (craftable && verdict !== 'vendor' && (item.quality ?? 0) < 20) {
     const q = qualityCurrency(item.itemClass)
-    if (q) steps.push(step(q[0], q[1], (n) => `Top up quality with ${n}`, 'Cheap and raises the base stats buyers filter on.', 'none', 1))
+    const need = Math.ceil((20 - (item.quality ?? 0)) / qualityPerUse(item))
+    if (q) add(step(q[0], q[1], (n) => `Top up quality with ${n}`, 'Cheap and raises the base stats buyers filter on.', 'none', 1),
+      { count: need, why: `${item.quality ?? 0}% -> 20% quality (+${qualityPerUse(item)}% each on ${item.rarity.toLowerCase()})` })
   }
   if (craftable && item.rarity !== 'Normal' && verdict !== 'vendor' && canHaveSockets(item.itemClass) && (item.sockets ?? 0) === 0)
-    steps.push(step('artificers-orb', "Artificer's Orb", (n) => `Add a socket with an ${n}`, 'An empty rune socket is a small value add.', 'none', 1))
+    add(step('artificers-orb', "Artificer's Orb", (n) => `Add a socket with an ${n}`, 'An empty rune socket is a small value add.', 'none', 1),
+      { why: 'Rune socket — small value add' })
   if (craftable && item.rarity === 'Rare' && verdict === 'premium' && !hasFracture)
-    steps.push(step('vaal-orb', 'Vaal Orb', (n) => `Don't use a ${n}`, 'Corrupting a premium item risks its value; buyers prefer it uncorrupted so they can keep crafting.', 'high'))
+    add(step('vaal-orb', 'Vaal Orb', (n) => `Don't use a ${n}`, 'Corrupting a premium item risks its value; buyers prefer it uncorrupted so they can keep crafting.', 'high'), false)
 
   // ---- 6. Target mods ----------------------------------------------------
   const targetMods: Analysis['targetMods'] = []

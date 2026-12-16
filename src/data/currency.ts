@@ -248,7 +248,7 @@ export const CURRENCY: CurrencyDef[] = [
     id: 'omen-of-greater-exaltation', name: 'Omen of Greater Exaltation',
     effect: 'Your next Exalted Orb adds two random modifiers.',
     appliesTo: ['Rare'], approxExalts: 20, role: 'add-mod',
-    notes: 'Needs two open slots. Fills an item fast.',
+    notes: 'Needs two open slots. Fills an item fast. Cheap way to fill a low-value item; on a valuable item it doubles the filler risk.',
   },
   {
     id: 'omen-of-whittling', name: 'Omen of Whittling',
@@ -296,11 +296,155 @@ export const CURRENCY: CurrencyDef[] = [
   },
 
   // ---- Essences ----
+  // One entry per essence type. The id is the normal-tier item ("Essence of X"), so the price
+  // updater maps it by name automatically. Lesser/Greater tiers ("lesser-essence-of-x",
+  // "greater-essence-of-x") exist in the price feed too; they only change the guaranteed tier.
+  // Lesser/normal/Greater: Magic -> Rare with the guaranteed mod. Perfect: see 'perfect-essence'.
+  // The exact mod per item class is from 0.x data (poe2db) and was not re-verified for 1.0.
   {
     id: 'essence-of-the-body', name: 'Essence of the Body',
-    effect: 'Upgrades a Magic item to Rare with a guaranteed maximum Life modifier.',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed +# to maximum Life.',
+    appliesTo: ['Magic'], approxExalts: 3, role: 'upgrade',
+    notes: 'Armour, belts and jewellery. Lesser/normal/Greater set the Life tier; Greater on ilvl 75+ bases. The go-to start for life gear.',
+  },
+  {
+    id: 'essence-of-the-mind', name: 'Essence of the Mind',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed +# to maximum Mana.',
     appliesTo: ['Magic'], approxExalts: 0.5, role: 'upgrade',
-    notes: 'Lesser/normal/Greater tiers set the life tier. A great start for life armour. Each essence type guarantees its own mod (e.g. Essence of the Mind gives mana).',
+    notes: 'Jewellery, helmets/gloves/boots and caster off-hands. Cheap. Useful for caster/ES items.',
+  },
+  {
+    id: 'essence-of-enhancement', name: 'Essence of Enhancement',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed % increased Armour/Evasion/Energy Shield (matching the base).',
+    appliesTo: ['Magic'], approxExalts: 1.5, role: 'upgrade',
+    notes: 'Armour pieces only. The defence type follows the base (e.g. Evasion/ES on a hybrid base).',
+  },
+  {
+    id: 'essence-of-abrasion', name: 'Essence of Abrasion',
+    effect: 'Upgrades a Magic item to Rare with guaranteed added Physical Damage.',
+    appliesTo: ['Magic'], approxExalts: 10, role: 'upgrade',
+    notes: 'Martial weapons (local "Adds # to # Physical Damage"); also rings/gloves/quivers per 0.x data. The standard start for physical weapons.',
+  },
+  {
+    id: 'essence-of-flames', name: 'Essence of Flames',
+    effect: 'Upgrades a Magic item to Rare with guaranteed added Fire Damage.',
+    appliesTo: ['Magic'], approxExalts: 1, role: 'upgrade',
+    notes: 'Weapons, rings, gloves and quivers. For Fire Resistance use Essence of Insulation.',
+  },
+  {
+    id: 'essence-of-ice', name: 'Essence of Ice',
+    effect: 'Upgrades a Magic item to Rare with guaranteed added Cold Damage.',
+    appliesTo: ['Magic'], approxExalts: 1, role: 'upgrade',
+    notes: 'Weapons, rings, gloves and quivers. For Cold Resistance use Essence of Thawing.',
+  },
+  {
+    id: 'essence-of-electricity', name: 'Essence of Electricity',
+    effect: 'Upgrades a Magic item to Rare with guaranteed added Lightning Damage.',
+    appliesTo: ['Magic'], approxExalts: 1, role: 'upgrade',
+    notes: 'Weapons, rings, gloves and quivers. For Lightning Resistance use Essence of Grounding.',
+  },
+  {
+    id: 'essence-of-insulation', name: 'Essence of Insulation',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed +#% to Fire Resistance.',
+    appliesTo: ['Magic'], approxExalts: 2, role: 'upgrade',
+    notes: 'Armour, belts and jewellery.',
+  },
+  {
+    id: 'essence-of-thawing', name: 'Essence of Thawing',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed +#% to Cold Resistance.',
+    appliesTo: ['Magic'], approxExalts: 2, role: 'upgrade',
+    notes: 'Armour, belts and jewellery.',
+  },
+  {
+    id: 'essence-of-grounding', name: 'Essence of Grounding',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed +#% to Lightning Resistance.',
+    appliesTo: ['Magic'], approxExalts: 2, role: 'upgrade',
+    notes: 'Armour, belts and jewellery.',
+  },
+  {
+    id: 'essence-of-ruin', name: 'Essence of Ruin',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed +#% to Chaos Resistance.',
+    appliesTo: ['Magic'], approxExalts: 3, role: 'upgrade',
+    notes: 'Armour, belts and jewellery.',
+  },
+  {
+    id: 'essence-of-haste', name: 'Essence of Haste',
+    effect: 'Upgrades a Magic item to Rare with guaranteed % increased Attack Speed.',
+    appliesTo: ['Magic'], approxExalts: 5, role: 'upgrade',
+    notes: 'Martial weapons, gloves and quivers.',
+  },
+  {
+    id: 'essence-of-alacrity', name: 'Essence of Alacrity',
+    effect: 'Upgrades a Magic item to Rare with guaranteed % increased Cast Speed.',
+    appliesTo: ['Magic'], approxExalts: 1, role: 'upgrade',
+    notes: 'Caster weapons, foci and jewellery. Class list not re-verified for 1.0.',
+  },
+  {
+    id: 'essence-of-sorcery', name: 'Essence of Sorcery',
+    effect: 'Upgrades a Magic item to Rare with guaranteed % increased Spell Damage.',
+    appliesTo: ['Magic'], approxExalts: 1.5, role: 'upgrade',
+    notes: 'Wands, staves and foci. Some sources list a different caster mod on some classes; check the in-game tooltip.',
+  },
+  {
+    id: 'essence-of-seeking', name: 'Essence of Seeking',
+    effect: 'Upgrades a Magic item to Rare with guaranteed % increased Critical Hit Chance.',
+    appliesTo: ['Magic'], approxExalts: 1.5, role: 'upgrade',
+    notes: 'Weapons, helmets and jewellery (spell crit on caster weapons).',
+  },
+  {
+    id: 'essence-of-battle', name: 'Essence of Battle',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed +# to Accuracy Rating.',
+    appliesTo: ['Magic'], approxExalts: 0.7, role: 'upgrade',
+    notes: 'Weapons, gloves, helmets, quivers and jewellery. Mod assumed from 0.x data (accuracy); not re-verified for 1.0.',
+  },
+  {
+    id: 'essence-of-the-infinite', name: 'Essence of the Infinite',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed Attribute modifier.',
+    appliesTo: ['Magic'], approxExalts: 2, role: 'upgrade',
+    notes: 'Strength/Dexterity/Intelligence (or all Attributes on jewellery). Exact per-class roll not re-verified for 1.0.',
+  },
+  {
+    id: 'essence-of-command', name: 'Essence of Command',
+    effect: 'Upgrades a Magic item to Rare with a guaranteed "Allies in your Presence" (minion) modifier.',
+    appliesTo: ['Magic'], approxExalts: 3, role: 'upgrade',
+    notes: 'Sceptres. Assumed to be Allies in your Presence deal increased Damage; not re-verified for 1.0.',
+  },
+  {
+    id: 'essence-of-opulence', name: 'Essence of Opulence',
+    effect: 'Upgrades a Magic item to Rare with guaranteed % increased Rarity of Items found.',
+    appliesTo: ['Magic'], approxExalts: 10, role: 'upgrade',
+    notes: 'Helmets, gloves, boots and jewellery. Magic-find gear only.',
+  },
+  // Special (corrupted/league) essences: rarer, their mods are unusual. Effects are approximate.
+  {
+    id: 'essence-of-the-abyss', name: 'Essence of the Abyss',
+    effect: 'Special essence: adds an Abyssal mark modifier tied to Desecration.',
+    appliesTo: ['Rare'], approxExalts: 6, role: 'special',
+    notes: 'Effect wording not re-verified for 1.0. Not used by the advisor.',
+  },
+  {
+    id: 'essence-of-delirium', name: 'Essence of Delirium',
+    effect: 'Special essence: removes a modifier from a Rare and adds a unique Delirium essence modifier.',
+    appliesTo: ['Rare'], approxExalts: 6, role: 'reroll',
+    notes: 'Corrupted-essence family (Delirium/Horror/Hysteria/Insanity). Exact mods per class not verified. Not used by the advisor.',
+  },
+  {
+    id: 'essence-of-horror', name: 'Essence of Horror',
+    effect: 'Special essence: removes a modifier from a Rare and adds a unique Horror essence modifier.',
+    appliesTo: ['Rare'], approxExalts: 50, role: 'reroll',
+    notes: 'Exact mods per class not verified. Not used by the advisor.',
+  },
+  {
+    id: 'essence-of-hysteria', name: 'Essence of Hysteria',
+    effect: 'Special essence: removes a modifier from a Rare and adds a unique Hysteria essence modifier.',
+    appliesTo: ['Rare'], approxExalts: 190, role: 'reroll',
+    notes: 'Exact mods per class not verified. Not used by the advisor.',
+  },
+  {
+    id: 'essence-of-insanity', name: 'Essence of Insanity',
+    effect: 'Special essence: removes a modifier from a Rare and adds a unique Insanity essence modifier.',
+    appliesTo: ['Rare'], approxExalts: 12, role: 'reroll',
+    notes: 'Exact mods per class not verified. Not used by the advisor.',
   },
   {
     id: 'perfect-essence', name: 'Perfect Essence (any type)',

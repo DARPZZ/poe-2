@@ -99,16 +99,116 @@ function baseNames(): string[] {
   return list
 }
 
-/** Find a base type inside a (possibly magic or OCR-mangled) name line. */
-function findBaseIn(line: string): { base: string; cls: ItemClass; exact: boolean } | undefined {
-  const low = line.toLowerCase()
-  for (const b of baseNames()) {
-    const i = low.indexOf(b.toLowerCase())
+/** Normalised form used for base matching: lower case, letters/digits/spaces only. */
+function normBase(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/['’`´]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+interface BaseEntry {
+  base: string
+  norm: string
+  squashed: string
+  words: number
+}
+
+let baseEntriesCache: BaseEntry[] | undefined
+let baseExactCache: Map<string, string> | undefined
+function baseEntries(): BaseEntry[] {
+  if (baseEntriesCache) return baseEntriesCache
+  const list = baseNames().map((b) => {
+    const norm = normBase(b)
+    return { base: b, norm, squashed: norm.replace(/ /g, ''), words: norm.split(' ').length }
+  })
+  if (list.length) {
+    baseEntriesCache = list
+    baseExactCache = new Map(list.map((e) => [e.norm, e.base]))
+  }
+  return list
+}
+
+export interface BaseHit {
+  base: string
+  cls: ItemClass
+  /** exact: the whole line is the base; contained: base words appear verbatim; fuzzy: edit-distance match. */
+  kind: 'exact' | 'contained' | 'fuzzy'
+  /** 0..1 confidence. */
+  score: number
+  /** Words of the line that are not part of the base (magic affix names, a merged rare name...). */
+  rest: string
+}
+
+/** OCR often reads the waystone base slightly wrong; the tier number is what matters. */
+function waystoneIn(line: string): BaseHit | undefined {
+  const m = line.match(/w\s*a\s*y\s*[s5]\s*t\s*[o0]\s*n\s*e[^\d]{0,12}?(\d{1,2})/i)
+  if (!m) return undefined
+  const tier = parseInt(m[1], 10)
+  if (tier < 1 || tier > 16) return undefined
+  const base = `Waystone (Tier ${tier})`
+  const rest = normBase(line.replace(m[0], ' ').replace(/[()]/g, ' '))
+  return { base, cls: 'Waystone', kind: rest ? 'contained' : 'exact', score: rest ? 0.95 : 1, rest }
+}
+
+/**
+ * Find a base type in a header line. Tries, in order: exact match, the longest base contained
+ * word-for-word (magic names like "Hale Sapphire Ring of the Fox"), then a normalised
+ * Levenshtein match over word windows (OCR typos like "Sapphlre Rlng", glued words).
+ */
+export function matchBase(line: string): BaseHit | undefined {
+  const n = normBase(line)
+  if (n.length < 3) return undefined
+  const way = waystoneIn(line)
+  if (way) return way
+  const entries = baseEntries()
+  if (!entries.length) return undefined
+
+  const exact = baseExactCache?.get(n)
+  if (exact) return { base: exact, cls: classify(exact), kind: 'exact', score: 1, rest: '' }
+
+  const padded = ` ${n} `
+  for (const e of entries) {
+    // entries are longest first, so the first contained base is the most specific one
+    const i = padded.indexOf(` ${e.norm} `)
     if (i >= 0) {
-      const cls = classify(b)
-      return { base: b, cls, exact: low.trim() === b.toLowerCase() }
+      const rest = (padded.slice(0, i) + ' ' + padded.slice(i + e.norm.length + 2)).replace(/\s+/g, ' ').trim()
+      return { base: e.base, cls: classify(e.base), kind: 'contained', score: 0.95, rest }
     }
   }
+
+  // Fuzzy: compare word windows (squashed, so glued/split words still line up).
+  const words = n.split(' ')
+  let best: { e: BaseEntry; sim: number; d: number; from: number; to: number } | undefined
+  for (const e of entries) {
+    if (e.squashed.length < 5) continue // too short to fuzz safely ("Ruby", "Ring")
+    for (let len = Math.max(1, e.words - 1); len <= Math.min(words.length, e.words + 1); len++) {
+      for (let s = 0; s + len <= words.length; s++) {
+        const win = words.slice(s, s + len).join('')
+        if (Math.abs(win.length - e.squashed.length) > 3) continue
+        const d = levenshtein(win, e.squashed)
+        const maxD = Math.max(1, Math.floor(e.squashed.length * 0.2))
+        if (d > maxD) continue
+        const sim = 1 - d / Math.max(win.length, e.squashed.length)
+        if (sim < 0.8) continue
+        if (!best || sim > best.sim || (sim === best.sim && e.squashed.length > best.e.squashed.length)) {
+          best = { e, sim, d, from: s, to: s + len }
+        }
+      }
+    }
+  }
+  if (best) {
+    const rest = [...words.slice(0, best.from), ...words.slice(best.to)].join(' ')
+    return { base: best.e.base, cls: classify(best.e.base), kind: 'fuzzy', score: best.sim * 0.9, rest }
+  }
+  return undefined
+}
+
+/** Find a base type inside a (possibly magic or OCR-mangled) name line. */
+function findBaseIn(line: string): { base: string; cls: ItemClass; exact: boolean } | undefined {
+  const hit = matchBase(line)
+  if (hit) return { base: hit.base, cls: hit.cls, exact: hit.kind === 'exact' }
   // Fallback: contiguous word ranges, longest first, via classifyBase.
   const words = line.split(/\s+/).filter(Boolean)
   for (let len = words.length; len >= 1; len--) {
@@ -283,6 +383,8 @@ export function matchMod(
 ): { def: ModDef; tier?: number; values: number[] } | undefined {
   const text = stripRanges(stripTags(normalizeLine(line)).text)
   if (!text) return undefined
+  // Map-device / sanctum items have their own mod pools; equipment mods would only mislabel them.
+  if (NO_MOD_DB.has(itemClass)) return undefined
   const classMods = itemClass && itemClass !== 'Unknown' ? modsForClass(itemClass) : []
   const pools = classMods.length ? [classMods, MODS] : [MODS]
 
@@ -332,6 +434,17 @@ export function matchMod(
 
 const SEPARATOR = /^-{4,}$/
 const RARITIES: Rarity[] = ['Normal', 'Magic', 'Rare', 'Unique', 'Currency', 'Gem']
+
+/** Classes whose mods are not in the (equipment) mod database. */
+const NO_MOD_DB = new Set<ItemClass>(['Waystone', 'Tablet', 'Relic'])
+
+/** Usage / description text that is neither a mod nor a property. */
+const DESCRIPTION_RE =
+  /^(right[- ]click|left[- ]click|shift[- ]click|ctrl[- ]click|place (?:in|into|this)|can (?:only )?be (?:used|placed|socketed|anointed)|can only be|travel to|this item can|this is a support gem|use this|used when|lasts \d|consumes \d|currently has \d|recovers \d|cannot be (?:traded|modified)|note:|~(?:price|b\/o)|unidentified items|items? (?:dropped|found) in|socket (?:into|this)|combine|bring this|opens? a portal|grants? access|stack size)/i
+
+function isDescriptionLine(line: string): boolean {
+  return DESCRIPTION_RE.test(line)
+}
 
 function looksLikeMod(line: string): boolean {
   if (!/\d/.test(line)) return /^(cannot|has no|you|your|grants|gain|regenerate|allies|enemies)\b/i.test(line) && line.length < 90

@@ -9,7 +9,9 @@ export type ItemClass =
   | 'One Hand Mace' | 'Two Hand Mace' | 'Spear' | 'Quarterstaff' | 'Bow' | 'Crossbow'
   | 'Wand' | 'Staff' | 'Sceptre' | 'Claw' | 'Dagger' | 'One Hand Sword' | 'Two Hand Sword'
   | 'One Hand Axe' | 'Two Hand Axe' | 'Flail'
-  | 'Jewel' | 'Charm' | 'Flask' | 'Unknown'
+  | 'Jewel' | 'Charm' | 'Flask'
+  | 'Waystone' | 'Tablet' | 'Relic'
+  | 'Unknown'
 
 export type ModKind = 'prefix' | 'suffix' | 'implicit' | 'enchant' | 'rune' | 'unknown'
 
@@ -78,6 +80,18 @@ export interface CurrencyDef {
   notes?: string
 }
 
+/** One thing to buy or bring before crafting: the "which items do I use" answer. */
+export interface ShoppingItem {
+  /** CurrencyDef.id — must exist in data/currency.ts so name and price resolve. */
+  currency: string
+  /** How many to bring (a rough count for the plan, including a spare for retries). */
+  count: number
+  /** True if only some branches of the plan need it. */
+  optional?: boolean
+  /** Short reason, e.g. "Guarantees +Life when going rare". */
+  why: string
+}
+
 export type Verdict = 'vendor' | 'sell-as-is' | 'craft' | 'premium'
 
 export interface CraftStep {
@@ -108,6 +122,8 @@ export interface Analysis {
   openSuffixes: number
   mods: ModAssessment[]
   steps: CraftStep[]
+  /** Every currency/omen/essence the plan uses, merged and counted, in order of use. */
+  shoppingList: ShoppingItem[]
   /** Mods worth targeting if slots are open, best first. */
   targetMods: { def: ModDef; reason: string }[]
   /** Hints for searching the trade site manually. */

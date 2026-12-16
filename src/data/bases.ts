@@ -112,6 +112,12 @@ function build(): Record<string, BaseInfo> {
     b[`${s} Mana Flask`] = { itemClass: 'Flask' }
   }
 
+  // ---- Endgame / Sanctum ----
+  // Waystone base names carry their tier: "Waystone (Tier 15)".
+  for (let t = 1; t <= 16; t++) b[`Waystone (Tier ${t})`] = { itemClass: 'Waystone' }
+  add(b, 'Tablet', 'Precursor Tablet,Breach Precursor Tablet,Expedition Precursor Tablet,Delirium Precursor Tablet,Ritual Precursor Tablet,Overseer Precursor Tablet')
+  add(b, 'Relic', 'Urn Relic,Amphora Relic,Vase Relic,Seal Relic,Coffer Relic,Tapestry Relic,Incense Relic')
+
   return b
 }
 
@@ -169,11 +175,13 @@ const NOUN: Record<string, ItemClass> = {
   regalia: 'Body Armour', doublet: 'Body Armour', chainmail: 'Body Armour',
   // misc
   flask: 'Flask', charm: 'Charm', jewel: 'Jewel',
+  waystone: 'Waystone', tablet: 'Tablet', relic: 'Relic',
   ruby: 'Jewel', emerald: 'Jewel', sapphire: 'Jewel', diamond: 'Jewel',
 }
 
 /** Substring heuristics for OCR text where word boundaries are mangled. Order matters. */
 const SUBSTRINGS: [string, ItemClass][] = [
+  ['waystone', 'Waystone'], ['tablet', 'Tablet'], ['relic', 'Relic'],
   ['flask', 'Flask'], ['charm', 'Charm'], ['jewel', 'Jewel'], ['quiver', 'Quiver'],
   ['crossbow', 'Crossbow'], ['quarterstaff', 'Quarterstaff'], ['sceptre', 'Sceptre'],
   ['focus', 'Focus'], ['buckler', 'Shield'], ['targe', 'Shield'],
@@ -285,6 +293,9 @@ const ITEM_CLASS_LINES: Record<string, ItemClass> = {
   jewels: 'Jewel', jewel: 'Jewel', 'abyss jewels': 'Jewel',
   charms: 'Charm', charm: 'Charm',
   'life flasks': 'Flask', 'mana flasks': 'Flask', flasks: 'Flask', flask: 'Flask',
+  waystones: 'Waystone', waystone: 'Waystone', maps: 'Waystone',
+  tablet: 'Tablet', tablets: 'Tablet', 'precursor tablet': 'Tablet', 'precursor tablets': 'Tablet',
+  relics: 'Relic', relic: 'Relic',
 }
 
 /** Map "Item Class: Two Hand Maces" (or just "Two Hand Maces") to an ItemClass. */
