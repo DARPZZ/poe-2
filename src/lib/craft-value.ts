@@ -15,6 +15,9 @@
 //  - Exalted Orb steps (any exalted-orb variant) mean "one per open slot": they are repeated until the
 //    allowed side(s) are full, and the step's cost is the price times the average number used.
 //    An Omen of Greater Exaltation right before makes the first Exalt add two mods.
+//  - Omen rows ('helper') have no verdict of their own: their cost is added to the step they modify
+//    (a directional exaltation omen once per Exalt used). Quality / socket / fracture rows ('finishing')
+//    carry their effect forward but get no verdict and their cost stays off the main line.
 //  - Randomness comes from a seeded PRNG (mulberry32 over a hash of the item text + step index), so
 //    the same item and plan always give the same numbers.
 import type { Analysis, ItemClass, ModDef, ParsedItem, ParsedMod, StepEffect } from './types'
@@ -44,6 +47,13 @@ export interface StepValue {
   worthIt?: boolean
   /** Short explanation, e.g. "1 in 3 chance to hit a good prefix". */
   note?: string
+  /**
+   * How to read this row. 'value': a normal step with a sell projection.
+   * 'helper': an omen; its cost is counted in the step it modifies and worthIt mirrors that step.
+   * 'finishing': quality / socket / fracture; barely moves the sell price, so no profit verdict and its
+   * cost is kept out of later steps' totals.
+   */
+  kind?: 'value' | 'helper' | 'finishing'
 }
 
 export interface CraftProjection {
@@ -566,6 +576,20 @@ export function simulateEffect(
 const EXALT_RE = /(^|-)exalted-orb$/
 const GREATER_EXALTATION = 'omen-of-greater-exaltation'
 const DIRECTIONAL_EXALTATION = /^omen-of-(sinistral|dextral)-exaltation$/
+/** Steps that barely move the sell price: shown without a profit verdict, cost kept off the main line. */
+const FINISHING = new Set<StepEffect['kind']>(['quality', 'socket', 'fracture'])
+const HELPER_NOTE = 'Used with the next step; its cost is counted there.'
+const FINISHING_NOTE: Partial<Record<StepEffect['kind'], string>> = {
+  quality: "Worth it if you'll use the item yourself; barely changes the sell price.",
+  socket: "Worth it if you'll use the item yourself; barely changes the sell price.",
+  fracture: "Protects a mod for later crafting; its value isn't priced here.",
+}
+
+/** Whether the omen at `i` is paid for by the step after it (there is one, it does something, and it isn't an avoid step). */
+function foldsIntoNext(plan: Analysis['steps'], i: number): boolean {
+  const next = plan[i + 1]
+  return !!next && next.branch !== 'avoid' && !!next.effect && next.effect.kind !== 'modifier' && next.effect.kind !== 'none'
+}
 
 /** Returns undefined when there is nothing to project (no steps, not craftable, not listable). */
 export function projectCraftValue(analysis: Analysis, prices: PriceSnapshot): CraftProjection | undefined {
@@ -610,6 +634,20 @@ export function projectCraftValue(analysis: Analysis, prices: PriceSnapshot): Cr
       inputCum = chained ? prevAlt.cum : cumBeforeLast
     }
 
+    // An omen changes nothing by itself: its cost is folded into the step it modifies, and the row
+    // gets no verdict of its own (worthIt mirrors that step below).
+    if (effect?.kind === 'modifier') {
+      const cost = priceOf(step.currency)
+      const folds = foldsIntoNext(plan, i)
+      out.push({
+        stepIndex: i, costExalts: r1(cost), cumulativeCostExalts: r1(inputCum + cost),
+        note: folds ? HELPER_NOTE : 'Changes how the next step works; no change to the item by itself.', kind: 'helper',
+      })
+      if (branch === 'alternative') altPrev = { samples: input, cum: inputCum, modifier: true }
+      else if (branch === 'main' && !folds) mainCum += cost // nothing else pays for it
+      continue
+    }
+
     // How an add-mod step plays out: omens right before it, and Exalts filling every open slot.
     const prev = i > 0 ? plan[i - 1] : undefined
     const prevModifier = prev && prev.effect?.kind === 'modifier' && prev.branch !== 'avoid' ? prev : undefined
@@ -636,13 +674,26 @@ export function projectCraftValue(analysis: Analysis, prices: PriceSnapshot): Cr
       }
     }
 
-    // Cost: one orb per use; extra uses of a directional omen; the greater-exaltation omen when it
-    // was an optional side step (the main line didn't pay for it, but this projection assumes it).
+    // Cost: one orb per use, plus the omen right before it (folded in here): a directional omen is
+    // needed for every Exalt used, any other omen once.
     const avgUses = outcomes.length ? outcomes.reduce((a, o) => a + o.uses, 0) / outcomes.length : 1
     let cost = priceOf(step.currency) * avgUses
-    if (directionalOmen && addPlan.fill) cost += priceOf(directionalOmen.currency) * Math.max(0, avgUses - 1)
-    if (greaterOmen && effect?.kind === 'add-mod' && (prevModifier!.branch ?? 'main') !== branch) cost += priceOf(GREATER_EXALTATION)
+    if (prevModifier && foldsIntoNext(plan, i - 1)) {
+      cost += priceOf(prevModifier.currency) * (directionalOmen && addPlan.fill ? avgUses : 1)
+    }
     const cum = inputCum + cost
+
+    // Finishing touches: carry their effect forward (quality / fractured mods matter later), but give
+    // no verdict and keep their cost off the main line so they don't make the plan look worse.
+    if (effect && FINISHING.has(effect.kind) && projectable) {
+      out.push({
+        stepIndex: i, costExalts: r1(cost), cumulativeCostExalts: r1(cum),
+        note: FINISHING_NOTE[effect.kind], kind: 'finishing',
+      })
+      const after: Sample[] = outcomes.map((o, k) => (o.item === input[k].item ? input[k] : { item: o.item, ...evaluate(o.item) }))
+      if (branch === 'main') main = after
+      continue
+    }
 
     if (!projectable || !effect) {
       out.push({
@@ -670,6 +721,7 @@ export function projectCraftValue(analysis: Analysis, prices: PriceSnapshot): Cr
       expectedProfitExalts: profit,
       worthIt: profit > 0,
       note: noteFor(effect, input, after, outcomes, addPlan),
+      kind: 'value',
     })
 
     if (branch === 'main') {
@@ -678,13 +730,13 @@ export function projectCraftValue(analysis: Analysis, prices: PriceSnapshot): Cr
       main = after
       mainCum = cum
     } else if (branch === 'alternative') {
-      altPrev = { samples: after, cum, modifier: effect.kind === 'modifier' }
+      altPrev = { samples: after, cum, modifier: false }
     }
   }
 
   // An omen (modifier) is worth it exactly when the step it modifies is.
   for (let i = 0; i < out.length; i++) {
-    if (plan[i].effect?.kind !== 'modifier' || out[i].worthIt === undefined) continue
+    if (plan[i].effect?.kind !== 'modifier' || plan[i].branch === 'avoid' || !foldsIntoNext(plan, i)) continue
     const next = out[i + 1]
     if (next && next.worthIt !== undefined) out[i].worthIt = next.worthIt
   }

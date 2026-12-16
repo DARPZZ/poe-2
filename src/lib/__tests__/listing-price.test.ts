@@ -236,7 +236,8 @@ describe('estimateListingPrice: not listable', () => {
   })
 
   it.each<Rarity>(['Normal', 'Magic', 'Rare', 'Unique'])("returns undefined for a 'vendor' verdict (%s)", (rarity) => {
-    expect(estimateListingPrice(mkAnalysis({ item: { rarity }, verdict: 'vendor' }), snap())).toBeUndefined()
+    // item level 70 and no open slots: not a crafting base either
+    expect(estimateListingPrice(mkAnalysis({ item: { rarity, itemLevel: 70 }, verdict: 'vendor' }), snap())).toBeUndefined()
   })
 
   it('returns undefined when there is no item', () => {
@@ -449,6 +450,70 @@ describe('estimateListingPrice: rares and others', () => {
   })
 })
 
+describe('estimateListingPrice: crafting-base floor', () => {
+  const vendorAt = (rarity: Rarity, itemLevel: number, open: number, over: Partial<ParsedItem> = {}) => ({
+    ...mkAnalysis({ item: { rarity, itemLevel, ...over }, verdict: 'vendor', score: 5, mods: [mkMod('filler', 'prefix')] }),
+    openPrefixes: open,
+    openSuffixes: 0,
+  })
+
+  it.each<Rarity>(['Normal', 'Magic', 'Rare'])("lists a 'vendor' %s with room for mods as a crafting base by item level", (rarity) => {
+    const hi = estimateListingPrice(vendorAt(rarity, 82, 2), snap())
+    checkInvariants(hi, 200)
+    expect(hi!.suggestExalts).toBeGreaterThanOrEqual(5)
+    expect(hi!.basis + hi!.notes.join(' ')).toMatch(/crafting base/)
+    const mid = estimateListingPrice(vendorAt(rarity, 77, 2), snap())
+    checkInvariants(mid, 200)
+    expect(mid!.suggestExalts).toBeGreaterThanOrEqual(2)
+    expect(mid!.suggestExalts).toBeLessThan(hi!.suggestExalts)
+    expect(estimateListingPrice(vendorAt(rarity, 74, 2), snap())).toBeUndefined()
+  })
+
+  it('does not floor a full rare', () => {
+    expect(estimateListingPrice(vendorAt('Rare', 82, 0), snap())).toBeUndefined()
+    const sell = { ...vendorAt('Rare', 82, 0), verdict: 'sell-as-is' as const }
+    const open = { ...vendorAt('Rare', 82, 1), verdict: 'sell-as-is' as const }
+    expect(estimateListingPrice(sell, snap())!.suggestExalts).toBeLessThan(estimateListingPrice(open, snap())!.suggestExalts)
+  })
+
+  it('never floors corrupted, mirrored or unidentified items', () => {
+    for (const over of [{ corrupted: true }, { mirrored: true }, { unidentified: true }])
+      for (const rarity of ['Normal', 'Magic', 'Rare'] as const)
+        expect(estimateListingPrice(vendorAt(rarity, 84, 3, over), snap())).toBeUndefined()
+  })
+
+  it('uses 80% of the market base price for a rare with open slots', () => {
+    const bases = { 'Expert Leather Vest': [{ ilvl: 80, exalts: 50 }] }
+    const e = estimateListingPrice(vendorAt('Rare', 82, 1), snap({ bases }))!
+    expect(e.suggestExalts).toBe(40)
+    expect(e.basis).toMatch(/crafting base.*Expert Leather Vest/)
+  })
+
+  it('does not lower a rare whose mods are worth more than the base', () => {
+    const mods = [mkMod('great', 'prefix', 90), mkMod('great', 'suffix', 90)]
+    const a = { ...mkAnalysis({ item: { itemLevel: 82 }, score: 75, mods }), openPrefixes: 2, openSuffixes: 2 }
+    const full = { ...a, openPrefixes: 0, openSuffixes: 0 }
+    expect(estimateListingPrice(a, snap())).toEqual(estimateListingPrice(full, snap()))
+  })
+
+  it('keeps a crafted-on high item level base near its white value (robe chain)', () => {
+    const robe = (rarity: string, mods: string) => `Item Class: Body Armours
+Rarity: ${rarity}
+${rarity === 'Rare' ? 'Doom Shell\n' : ''}Expert Hexer's Robe
+--------
+Energy Shield: 150
+--------
+Item Level: 82${mods}`
+    const price = (t: string) => estimateListingPrice(analyzeItem(parseItemText(t)), snap())?.suggestExalts ?? 0
+    const white = price(robe('Normal', ''))
+    const magic = price(robe('Magic', '\n--------\n+12 to Strength'))
+    const rare = price(robe('Rare', '\n--------\n+12 to Strength\n+8 to Dexterity\n+5% to Chaos Resistance'))
+    expect(white).toBeGreaterThanOrEqual(5)
+    expect(magic).toBeGreaterThanOrEqual(5)
+    expect(rare).toBeGreaterThanOrEqual(5)
+  })
+})
+
 describe('estimateListingPrice: from parsed item text', () => {
   const rare = `Item Class: Body Armours
 Rarity: Rare
@@ -549,9 +614,12 @@ Charm Slots: 1 (implicit)
     const e = estimateListingPrice(a, withBases())
     checkInvariants(e, 200)
     expect(e!.confidence).toBe('market')
-    // ...but a vendor item without a market price is still not listed
-    expect(estimateListingPrice(a, snap())).toBeUndefined()
-    expect(estimateListingPrice({ ...a, item: { ...a.item, baseType: 'Rawhide Belt' } }, withBases())).toBeUndefined()
+    // without a market price it is still a crafting base at item level 82...
+    expect(estimateListingPrice(a, snap())!.suggestExalts).toBeGreaterThanOrEqual(5)
+    // ...but a low item level vendor base without a market price is not listed
+    const low = { ...a, item: { ...a.item, itemLevel: 70 } }
+    expect(estimateListingPrice(low, snap())).toBeUndefined()
+    expect(estimateListingPrice({ ...low, item: { ...low.item, baseType: 'Rawhide Belt' } }, withBases())).toBeUndefined()
   })
 
   it('does not use the market path for a corrupted normal base', () => {
@@ -600,15 +668,18 @@ Charm Slots: 1 (implicit)
     const e = estimateListingPrice(junk, withBases())!
     checkInvariants(e, 200)
     expect(e.suggestExalts).toBe(32)
-    // without base data the vendor verdict still means "don't list"
-    expect(estimateListingPrice(junk, snap())).toBeUndefined()
+    // without base data it falls back to the item level floor
+    expect(estimateListingPrice(junk, snap())!.suggestExalts).toBe(5)
+    expect(estimateListingPrice({ ...junk, item: { ...junk.item, itemLevel: 70 } }, snap())).toBeUndefined()
     // corrupted magic bases don't get the bypass
     expect(estimateListingPrice({ ...junk, item: { ...junk.item, corrupted: true } }, withBases())).toBeUndefined()
   })
 
-  it('does not floor a magic item that has good mods, or a corrupted one', () => {
+  it('floors a magic item with good mods at the base price without the junk note; never a corrupted one', () => {
     const good = mkAnalysis({ item: { rarity: 'Magic', baseType: 'Heavy Belt', itemLevel: 82 }, score: 5, mods: [mkMod('good', 'prefix', 50)] })
-    expect(estimateListingPrice(good, withBases())).toEqual(estimateListingPrice(good, snap()))
+    const g = estimateListingPrice(good, withBases())!
+    expect(g.suggestExalts).toBe(32)
+    expect(g.notes.some((n) => n.startsWith('Base alone'))).toBe(false)
     const corr = mkAnalysis({ item: { rarity: 'Magic', baseType: 'Heavy Belt', itemLevel: 82, corrupted: true }, score: 5 })
     expect(estimateListingPrice(corr, withBases())).toEqual(estimateListingPrice(corr, snap()))
   })

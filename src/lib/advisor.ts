@@ -887,3 +887,113 @@ export function analyzeItem(item: ParsedItem): Analysis {
     mods, steps, shoppingList: buildShoppingList(buys), targetMods, tradeTips, warnings,
   }
 }
+
+// ---------------------------------------------------------------------------
+// Price awareness
+// ---------------------------------------------------------------------------
+
+/** A main step (with its omen) costing more than this many times the item's value is demoted. */
+const DEMOTE_RATIO = 1.5
+/** An optional / alternative step (with its omen) costing more than this many times the item's value is dropped. */
+const DROP_RATIO = 1
+
+const fmtEx = (n: number) => (n >= 10 ? String(Math.round(n)) : String(Math.round(n * 10) / 10))
+
+/**
+ * analyzeItem builds its plan without prices. This adjusts the plan to what the currency costs
+ * against what the item is worth (`itemValueExalts`, e.g. the listing estimate):
+ *  - optional / alternative steps that cost more than the item is worth are dropped;
+ *  - main steps that cost more than 1.5x the item's value become optional ("Optional (pricey): ...");
+ *  - an omen (modifier step) is always judged, kept or dropped together with the step it modifies,
+ *    and an "Alternative, then: ..." step together with the alternative before it;
+ *  - the shopping list is pruned to match; a craft plan left without main steps becomes "Sell as-is".
+ * Unknown prices or item value (0 / missing) leave the analysis unchanged. Returns a new object.
+ */
+export function applyPriceAwareness(
+  analysis: Analysis,
+  prices: { exalts?: Record<string, number> } | undefined,
+  itemValueExalts: number | undefined,
+): Analysis {
+  const value = itemValueExalts
+  const table = prices?.exalts
+  if (!analysis || !table || typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return analysis
+  const priceOf = (id: string | undefined) => {
+    const p = id ? table[id] : undefined
+    return typeof p === 'number' && Number.isFinite(p) && p > 0 ? p : 0
+  }
+
+  // Group steps: an omen + the step it modifies; an alternative + its "then" follow-ups.
+  const groups: CraftStep[][] = []
+  for (let i = 0; i < analysis.steps.length; i++) {
+    const g = [analysis.steps[i]]
+    while (g[g.length - 1].effect?.kind === 'modifier' && i + 1 < analysis.steps.length) g.push(analysis.steps[++i])
+    const head = g[0].branch ?? 'main'
+    while (
+      head === 'alternative' && i + 1 < analysis.steps.length &&
+      analysis.steps[i + 1].branch === 'alternative' && /^alternative,\s*then\b/i.test(analysis.steps[i + 1].title)
+    ) g.push(analysis.steps[++i])
+    groups.push(g)
+  }
+
+  const steps: CraftStep[] = []
+  let changed = false
+  for (const g of groups) {
+    const branch = g[g.length - 1].branch ?? 'main'
+    const cost = g.reduce((a, s) => a + priceOf(s.currency), 0)
+    if (branch === 'avoid' || cost <= 0) {
+      steps.push(...g)
+      continue
+    }
+    if ((branch === 'optional' || branch === 'alternative') && cost > value * DROP_RATIO) {
+      changed = true
+      continue
+    }
+    if (branch === 'main' && cost > value * DEMOTE_RATIO) {
+      changed = true
+      const note = ` Costs about ${fmtEx(cost)} ex, more than the item is worth (about ${fmtEx(value)} ex); only do it if you want the item for yourself.`
+      g.forEach((s, k) => steps.push({
+        ...s,
+        title: `Optional (pricey): ${s.title}`,
+        why: k === g.length - 1 ? s.why + note : s.why,
+        branch: 'optional',
+      }))
+      continue
+    }
+    steps.push(...g)
+  }
+  if (!changed) return analysis
+
+  let verdict = analysis.verdict
+  let summary = analysis.summary
+  // Quality / sockets are finishing touches, not a reason to keep crafting.
+  const FINISH = new Set<StepEffect['kind']>(['quality', 'socket', 'modifier', 'none'])
+  const hasMain = steps.some((s) => (s.branch ?? 'main') === 'main' && s.currency && !FINISH.has(s.effect?.kind ?? 'none'))
+  if (!hasMain && verdict === 'craft') {
+    verdict = 'sell-as-is'
+    summary = `${summary} At current prices the crafting steps cost more than the item is worth, so listing it as-is is the better move.`
+    steps.unshift({
+      title: 'Sell as-is',
+      why: 'The useful crafting steps cost more than this item would gain; list it rather than spending the currency.',
+      risk: 'none',
+      effect: NONE,
+      branch: 'main',
+    })
+  }
+
+  // Shopping list: keep what remaining steps use; optional when only non-main steps use it.
+  const used = new Map<string, boolean>() // currency -> needed by a main step
+  for (const s of steps) {
+    if (!s.currency || s.branch === 'avoid') continue
+    used.set(s.currency, (used.get(s.currency) ?? false) || (s.branch ?? 'main') === 'main')
+  }
+  const shoppingList: ShoppingItem[] = analysis.shoppingList
+    .filter((b) => used.has(b.currency))
+    .map((b) => {
+      const out: ShoppingItem = { ...b }
+      if (used.get(b.currency)) delete out.optional
+      else out.optional = true
+      return out
+    })
+
+  return { ...analysis, verdict, summary, steps, shoppingList }
+}

@@ -209,11 +209,26 @@ function checkInvariants(a: Analysis, p: CraftProjection) {
     expect(Number.isFinite(s.costExalts) && s.costExalts >= 0).toBe(true)
     expect(Number.isFinite(s.cumulativeCostExalts) && s.cumulativeCostExalts >= s.costExalts - 1e-9).toBe(true)
     const branch = a.steps[i].branch ?? 'main'
-    if (branch === 'main') {
+    const effectKind = a.steps[i].effect?.kind
+    // omens and finishing touches never carry a sell projection or a profit of their own
+    if (effectKind === 'modifier') expect(s.kind).toBe('helper')
+    if (effectKind === 'quality' || effectKind === 'socket' || effectKind === 'fracture') {
+      if (s.kind === 'finishing') expect(s.worthIt).toBeUndefined()
+    }
+    if (s.kind === 'helper' || s.kind === 'finishing') {
+      expect(s.expectedSellExalts).toBeUndefined()
+      expect(s.expectedProfitExalts).toBeUndefined()
+    }
+    // the main line's running cost never goes down (finishing / helper rows sit beside it)
+    if (branch === 'main' && s.kind !== 'helper' && s.kind !== 'finishing') {
       expect(s.cumulativeCostExalts).toBeGreaterThanOrEqual(lastMainCum - 1e-9)
       lastMainCum = s.cumulativeCostExalts
     }
-    if (s.expectedSellExalts !== undefined) {
+    if (s.kind === 'helper') {
+      // mirrors the step it modifies (or has no verdict)
+      const next = p.steps[i + 1]
+      if (s.worthIt !== undefined) expect(s.worthIt).toBe(next?.worthIt)
+    } else if (s.expectedSellExalts !== undefined) {
       for (const n of [s.expectedSellExalts, s.bestCaseExalts!, s.worstCaseExalts!]) expect(Number.isFinite(n) && n >= 0).toBe(true)
       expect(s.worstCaseExalts!).toBeLessThanOrEqual(s.expectedSellExalts)
       expect(s.expectedSellExalts).toBeLessThanOrEqual(s.bestCaseExalts!)
@@ -301,7 +316,9 @@ describe('projectCraftValue: returns undefined when nothing can be projected', (
 })
 
 describe('projectCraftValue: hand-built plans', () => {
-  it('a high-ilvl normal base plan (transmute -> aug -> regal -> exalt) gains value by the end', () => {
+  // Intermediate stages keep the crafting-base floor (listing-price), so blindly filling every slot
+  // is not expected to beat the base on average; the Exalts should still add upside.
+  it('a high-ilvl normal base plan (transmute -> aug -> regal -> exalt) keeps base value and adds upside', () => {
     const a = withSteps(analyse(TEXT.normalHigh), [
       st('Transmute', { kind: 'add-mod', toRarity: 'Magic' }, 'orb-of-transmutation'),
       st('Augment', { kind: 'add-mod' }, 'orb-of-augmentation'),
@@ -312,8 +329,9 @@ describe('projectCraftValue: hand-built plans', () => {
     checkInvariants(a, p)
     const e = p.steps.map((s) => s.expectedSellExalts!)
     expect(e.every((x) => x !== undefined)).toBe(true)
-    expect(e[3]).toBeGreaterThan(e[0])
-    expect(e[3]).toBeGreaterThan(e[2])
+    expect(e.slice(0, 3).every((x) => x >= p.sellNowExalts)).toBe(true)
+    expect(e[3]).toBeGreaterThan(0)
+    expect(p.steps[3].bestCaseExalts!).toBeGreaterThan(e[2])
     expect(p.potentialExalts).toBeGreaterThanOrEqual(p.steps[3].bestCaseExalts!)
   })
 
@@ -341,8 +359,14 @@ describe('projectCraftValue: hand-built plans', () => {
       st('Exalt', { kind: 'add-mod' }, 'exalted-orb'),
     ]), PRICES)!
     expect(without.steps[0].costExalts).toBeCloseTo(4, 0)
-    expect(withOmen.steps[1].costExalts).toBeCloseTo(3, 0)
+    // 3 Exalts + the omen, folded into the Exalt step
+    expect(withOmen.steps[1].costExalts).toBeCloseTo(23, 0)
     expect(withOmen.steps[1].cumulativeCostExalts).toBeCloseTo(23, 0)
+    // the omen row shows its own price but no verdict of its own
+    expect(withOmen.steps[0].kind).toBe('helper')
+    expect(withOmen.steps[0].costExalts).toBe(20)
+    expect(withOmen.steps[0].expectedProfitExalts).toBeUndefined()
+    expect(withOmen.steps[0].note).toMatch(/counted there/i)
     // a non-Exalt add-mod after the omen adds two mods in one go
     const single = projectCraftValue(withSteps(base, [
       st('Omen', { kind: 'modifier' }, 'omen-of-greater-exaltation'),
@@ -369,7 +393,59 @@ describe('projectCraftValue: hand-built plans', () => {
     ])
     const p = projectCraftValue(a, PRICES)!
     expect(p.steps[0].worthIt).toBe(p.steps[1].worthIt)
-    expect(p.steps[0].expectedSellExalts).toBe(p.sellNowExalts)
+    expect(p.steps[0].worthIt).toBeDefined()
+    expect(p.steps[0].expectedSellExalts).toBeUndefined()
+    expect(p.steps[0].expectedProfitExalts).toBeUndefined()
+  })
+
+  it('a directional omen is paid once per Exalt, inside the Exalt step', () => {
+    const base = analyse(TEXT.rareTwoMods)
+    const p = projectCraftValue(withSteps(base, [
+      st('Omen', { kind: 'modifier' }, 'omen-of-sinistral-exaltation'),
+      st('Exalt prefixes', { kind: 'add-mod', side: 'prefix' }, 'exalted-orb'),
+    ]), PRICES)!
+    // 2 open prefixes: 2 Exalts (1 each) + 2 omens (10 each)
+    expect(p.steps[1].costExalts).toBeCloseTo(22, 0)
+    expect(p.steps[1].cumulativeCostExalts).toBeCloseTo(22, 0)
+    expect(p.steps[1].expectedProfitExalts).toBeCloseTo(p.steps[1].expectedSellExalts! - p.sellNowExalts - 22, 0)
+  })
+
+  it('an omen with nothing after it still costs, but gets no verdict', () => {
+    const p = projectCraftValue(withSteps(analyse(TEXT.rareOpen), [
+      st('Omen', { kind: 'modifier' }, 'omen-of-sinistral-exaltation'),
+      st('Sell', { kind: 'none' }),
+    ]), PRICES)!
+    expect(p.steps[0].kind).toBe('helper')
+    expect(p.steps[0].worthIt).toBeUndefined()
+    expect(p.steps[1].cumulativeCostExalts).toBe(10)
+  })
+
+  it('quality, socket and fracture steps get no verdict and stay off the main line cost', () => {
+    const a = withSteps(analyse(TEXT.rareTwoMods), [
+      st('Fracture', { kind: 'fracture' }, 'fracturing-orb'),
+      st('Exalt', { kind: 'add-mod' }, 'exalted-orb'),
+      st('Quality', { kind: 'quality', to: 20 }, 'armourers-scrap'),
+      st('Socket', { kind: 'socket' }, 'artificers-orb'),
+    ])
+    const prices: PriceSnapshot = { ...PRICES, exalts: { ...PRICES.exalts, 'fracturing-orb': 100, 'armourers-scrap': 2, 'artificers-orb': 3 } }
+    const p = projectCraftValue(a, prices)!
+    checkInvariants(a, p)
+    for (const i of [0, 2, 3]) {
+      expect(p.steps[i].kind).toBe('finishing')
+      expect(p.steps[i].worthIt).toBeUndefined()
+      expect(p.steps[i].expectedProfitExalts).toBeUndefined()
+      expect(p.steps[i].note).toBeTruthy()
+    }
+    expect(p.steps[0].costExalts).toBe(100)
+    expect(p.steps[0].note).toMatch(/protects a mod/i)
+    expect(p.steps[2].note).toMatch(/use the item yourself/i)
+    // the Exalt is judged on its own cost, not the Fracturing Orb's
+    expect(p.steps[1].kind).toBe('value')
+    expect(p.steps[1].cumulativeCostExalts).toBeCloseTo(p.steps[1].costExalts, 1)
+    // finishing rows report what you'd have spent through them
+    expect(p.steps[2].cumulativeCostExalts).toBeCloseTo(p.steps[1].cumulativeCostExalts + 2, 1)
+    // only value rows can be the best stop
+    expect(p.bestStopIndex === -1 || p.bestStopIndex === 1).toBe(true)
   })
 
   it('alternative steps start from the state before the main step they replace', () => {

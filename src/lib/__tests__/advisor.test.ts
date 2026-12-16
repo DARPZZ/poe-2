@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeItem } from '../advisor'
+import { analyzeItem, applyPriceAwareness } from '../advisor'
 import { parseItemText } from '../parser'
 import { CURRENCY } from '../../data/currency'
 import { MODS } from '../../data/mods'
@@ -911,5 +911,80 @@ describe('analyzeItem — step effects and branches (for value projection)', () 
 
   it('unidentified: the Identify step has an identify effect', () => {
     expect(analyze('rareUnidentified').steps[0].effect).toEqual({ kind: 'identify' })
+  })
+})
+
+describe('applyPriceAwareness', () => {
+  // Prices in Exalted Orbs, roughly the live snapshot that showed the problem.
+  const PRICES = {
+    exalts: {
+      'omen-of-whittling': 513, 'chaos-orb': 7, 'fracturing-orb': 436, 'orb-of-annulment': 480,
+      'omen-of-sinistral-annulment': 480, 'omen-of-sinistral-exaltation': 6.3, 'exalted-orb': 1,
+      'perfect-exalted-orb': 289, 'armourers-scrap': 2.2, 'artificers-orb': 1.3, 'divine-orb': 226,
+    } as Record<string, number>,
+  }
+  const titles = (a: Analysis) => a.steps.map((s) => s.title)
+  const currencies = (a: Analysis) => a.steps.map((s) => s.currency)
+
+  it('demotes Whittling + Chaos (~520 ex) on a ~218 ex item, keeping the omen with its Chaos', () => {
+    const raw = analyze('rareFullFiller')
+    expect(currencies(raw)).toContain('omen-of-whittling')
+    const a = applyPriceAwareness(raw, PRICES, 218)
+    const omen = a.steps.findIndex((s) => s.currency === 'omen-of-whittling')
+    expect(omen).toBeGreaterThanOrEqual(0)
+    expect(a.steps[omen].branch).toBe('optional')
+    expect(a.steps[omen].title).toMatch(/^Optional \(pricey\): /)
+    expect(a.steps[omen + 1].currency).toBe('chaos-orb')
+    expect(a.steps[omen + 1].branch).toBe('optional')
+    expect(a.steps[omen + 1].why).toMatch(/more than the item is worth/)
+    // the 436 ex Fracturing Orb side step is dropped outright
+    expect(currencies(a)).not.toContain('fracturing-orb')
+    expect(a.shoppingList.map((b) => b.currency)).not.toContain('fracturing-orb')
+    expect(a.shoppingList.find((b) => b.currency === 'omen-of-whittling')?.optional).toBe(true)
+    // the expensive Annulment alternative goes too, together with its "then" Exalt
+    expect(titles(a).some((t) => /^Alternative/i.test(t))).toBe(false)
+    // nothing left on the main line -> sell as-is
+    expect(a.verdict).toBe('sell-as-is')
+    expect(a.steps[0]).toMatchObject({ title: 'Sell as-is', branch: 'main' })
+    // input untouched
+    expect(raw.steps.find((s) => s.currency === 'omen-of-whittling')?.branch).toBe('main')
+  })
+
+  it('drops a Fracturing Orb (436 ex) on a ~343 ex item but keeps the affordable main line', () => {
+    const raw = analyze('rareOpen')
+    expect(currencies(raw)).toContain('fracturing-orb')
+    const a = applyPriceAwareness(raw, PRICES, 343)
+    expect(currencies(a)).not.toContain('fracturing-orb')
+    const omen = a.steps.findIndex((s) => s.effect?.kind === 'modifier')
+    if (omen >= 0) expect(a.steps[omen + 1]?.effect?.kind).not.toBe('modifier')
+    expect(a.steps.some((s) => (s.branch ?? 'main') === 'main' && s.currency === 'perfect-exalted-orb')).toBe(true)
+    expect(a.verdict).toBe(raw.verdict)
+  })
+
+  it('changes nothing when currency is cheap relative to the item', () => {
+    const raw = analyze('rareFullFiller')
+    expect(applyPriceAwareness(raw, PRICES, 100_000)).toBe(raw)
+  })
+
+  it('changes nothing when prices or the item value are missing', () => {
+    const raw = analyze('rareFullFiller')
+    expect(applyPriceAwareness(raw, undefined, 218)).toBe(raw)
+    expect(applyPriceAwareness(raw, { exalts: {} }, 218)).toBe(raw)
+    expect(applyPriceAwareness(raw, PRICES, 0)).toBe(raw)
+    expect(applyPriceAwareness(raw, PRICES, undefined)).toBe(raw)
+    expect(applyPriceAwareness(raw, PRICES, Number.NaN)).toBe(raw)
+  })
+
+  it('never leaves an omen without the step it modifies', () => {
+    for (const k of Object.keys(TEXT) as Key[]) {
+      for (const v of [1, 5, 50, 500]) {
+        const a = applyPriceAwareness(analyze(k), PRICES, v)
+        a.steps.forEach((s, i) => {
+          if (s.effect?.kind === 'modifier') expect(a.steps[i + 1], `${k}@${v}: ${s.title}`).toBeDefined()
+        })
+        // invariant shared with the plan builder: non-main branch <=> optional-style title
+        for (const s of a.steps) if (s.branch === 'optional') expect(s.title, k).toMatch(/^(optional|later|consider)/i)
+      }
+    }
   })
 })

@@ -1,10 +1,11 @@
 // All app behaviour in one hook, so designs are presentation only.
 // Input is either item text copied in game (hover + Ctrl+C, then Ctrl+V here), or a
 // picture of an item: file picker, drag and drop, or Ctrl+V of an image.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { recognizeImage } from '../lib/ocr'
 import { parseItemText } from '../lib/parser'
-import { analyzeItem } from '../lib/advisor'
+import { analyzeItem, applyPriceAwareness } from '../lib/advisor'
+import { estimateListingPrice } from '../lib/listing-price'
 import type { Analysis, ParsedItem } from '../lib/types'
 import { fallbackPrices, loadPrices, type PriceSnapshot } from '../lib/prices'
 
@@ -24,11 +25,24 @@ export function useAppraisal() {
   const [scan, setScan] = useState<ScanState>(IDLE)
   /** Text the scanner read; the user may correct misreads and call reanalyse(). */
   const [scannedText, setScannedText] = useState('')
-  const [analysis, setAnalysis] = useState<Analysis>()
+  /** The advisor's plan before prices are known; `analysis` below is it adjusted to current prices. */
+  const [rawAnalysis, setAnalysis] = useState<Analysis>()
   const [error, setError] = useState<string>()
   const [prices, setPrices] = useState<PriceSnapshot>(fallbackPrices)
   const [pricesLoading, setPricesLoading] = useState(true)
   const run = useRef(0)
+
+  // Drop / demote plan steps that cost more than the item is worth. Recomputed when live prices arrive.
+  const analysis = useMemo(() => {
+    if (!rawAnalysis) return undefined
+    try {
+      const value = estimateListingPrice(rawAnalysis, prices)?.centreExalts
+      return applyPriceAwareness(rawAnalysis, prices, value)
+    } catch (e) {
+      console.error(e)
+      return rawAnalysis
+    }
+  }, [rawAnalysis, prices])
 
   useEffect(() => {
     let alive = true

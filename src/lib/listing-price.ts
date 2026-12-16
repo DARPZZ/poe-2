@@ -150,6 +150,34 @@ function finish(
   return { lowExalts, highExalts, suggestExalts, centreExalts: centre, listIn, note, confidence, basis, notes }
 }
 
+/** Crafting-base floor by item level when there is no market price for the base: 81+ / 75+. */
+const BASE_FLOOR_EXALTS: [minIlvl: number, exalts: number][] = [[81, 5], [75, 2]]
+/** Share of the plain base's market price a crafted-on base still fetches. */
+const BASE_MARKET_SHARE = 0.8
+
+/**
+ * The least an item sells for as a crafting base, or undefined when it isn't one.
+ * A crafting base is an identified, uncorrupted, unmirrored Normal / Magic item (it can always go
+ * rare), or a Rare with an open prefix or suffix. Priced at 80% of the plain base's market price when
+ * known, otherwise by item level (none below 75).
+ */
+function craftingBaseFloor(
+  analysis: Analysis,
+  prices: PriceSnapshot,
+): { exalts: number; market?: { name: string; ilvl: number; exalts: number } } | undefined {
+  const item = analysis.item
+  if (item.corrupted || item.mirrored || item.unidentified) return undefined
+  const open = (analysis.openPrefixes || 0) + (analysis.openSuffixes || 0)
+  const room = item.rarity === 'Normal' || item.rarity === 'Magic' || (item.rarity === 'Rare' && open > 0)
+  if (!room) return undefined
+  const market = lookupBasePrice(prices, item.baseType, item.itemLevel)
+  if (market && finitePos(market.exalts)) return { exalts: market.exalts * BASE_MARKET_SHARE, market }
+  const ilvl = item.itemLevel
+  if (!finitePos(ilvl)) return undefined
+  const hit = BASE_FLOOR_EXALTS.find(([min]) => ilvl >= min)
+  return hit ? { exalts: hit[1] } : undefined
+}
+
 /** Returns undefined when the item should not be listed at all (e.g. vendor trash, currency stacks). */
 export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot): ListingEstimate | undefined {
   const item = analysis?.item
@@ -182,9 +210,10 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
     }
   }
 
-  // Vendor trash is not listed, except a magic base the market still pays for (crafters buy it for the base).
-  const magicBaseHasPrice = item.rarity === 'Magic' && !item.corrupted && !!lookupBasePrice(prices, item.baseType, item.itemLevel)
-  if (analysis.verdict === 'vendor' && !magicBaseHasPrice) return undefined
+  // Vendor trash is not listed, except a crafting base: an item that can still take mods, on a base the
+  // market pays for or at a high item level. Crafters buy those for the base, whatever the mods are.
+  const craftFloor = craftingBaseFloor(analysis, prices)
+  if (analysis.verdict === 'vendor' && !craftFloor) return undefined
 
   const score = clamp(Number.isFinite(analysis.score) ? analysis.score : 0, 0, 100)
   const mods = Array.isArray(analysis.mods) ? analysis.mods : []
@@ -246,17 +275,18 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
     centre *= 0.6
     notes.push('Corrupted: buyers pay less because it cannot be crafted further.')
   }
-  // a magic base with junk mods still sells near plain base value to crafters
+  // An item that can still take mods sells at least for its base: crafters buy it to finish it.
+  // (Without this, every half-finished craft step would look like vendor trash.)
   let baseFloor: { name: string; ilvl: number; exalts: number } | undefined
-  if (item.rarity === 'Magic' && !item.corrupted && !great.length && !good.length) {
-    const base = lookupBasePrice(prices, item.baseType, item.itemLevel)
-    if (base) {
-      const floor = base.exalts * 0.8
-      notes.push(`Base alone is worth about ${fmtNum(roundExalts(base.exalts))} exalted (poe.ninja, item level ${base.ilvl}+).`)
-      if (floor > centre) {
-        centre = floor
-        baseFloor = base
-      }
+  let floorApplied = false
+  if (craftFloor) {
+    if (craftFloor.market && !great.length && !good.length)
+      notes.push(`Base alone is worth about ${fmtNum(roundExalts(craftFloor.market.exalts))} exalted (poe.ninja, item level ${craftFloor.market.ilvl}+).`)
+    if (craftFloor.exalts > centre) {
+      centre = craftFloor.exalts
+      floorApplied = true
+      baseFloor = craftFloor.market
+      if (!baseValue) notes.push(`Item level ${ilvl}: priced as a crafting base (it still has room for mods).`)
     }
   }
   if (item.mirrored) notes.push('Mirrored: cannot be modified further; price as-is.')
@@ -268,7 +298,9 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
   const lastCount = good.length || great.length
   const modsText = parts.length ? `${parts.join(' and ')} mod${lastCount === 1 ? '' : 's'}` : 'its mods'
   const basis = baseFloor
-    ? `Estimated from the poe.ninja price for a normal ${baseFloor.name}, item level ${baseFloor.ilvl}+ (mods add little)`
+    ? `Priced as a crafting base from the poe.ninja price for a normal ${baseFloor.name}, item level ${baseFloor.ilvl}+ (mods add little)`
+    : floorApplied && !item.unidentified
+      ? `Priced as a crafting base: item level ${ilvl} with room for more mods (score ${score})`
     : item.unidentified
       ? `Rough guess for an unidentified ${item.rarity.toLowerCase()} item (score ${score})`
     : rough

@@ -713,7 +713,21 @@ function Potential({ p, steps, div }: { p: CraftProjection; steps: CraftStep[]; 
   )
 }
 
+const NEUTRAL_KIND: Partial<Record<NonNullable<StepValue['kind']>, string>> = {
+  helper: 'Paired with next step',
+  finishing: 'Finishing touch',
+}
+
 function StopHere({ v, div, isBest }: { v: StepValue; div: number | undefined; isBest: boolean }) {
+  const neutral = v.kind ? NEUTRAL_KIND[v.kind] : undefined
+  if (neutral) {
+    return (
+      <p className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm text-steel">
+        <span className="border border-iron px-2 py-0.5 font-cond text-xs font-bold uppercase tracking-wide">{neutral}</span>
+        {v.note && <span>{v.note}</span>}
+      </p>
+    )
+  }
   if (v.expectedSellExalts === undefined) return v.note ? <p className="mt-2 text-sm text-steel">{v.note}</p> : null
   const hasRange = v.worstCaseExalts !== undefined && v.bestCaseExalts !== undefined
   return (
@@ -769,7 +783,8 @@ function CraftPlan({ steps, prices, projection }: { steps: CraftStep[]; prices: 
             const cost = costs[i]
             const value = s.branch === 'avoid' ? undefined : projection?.steps[i]
             const isBest = projection !== undefined && projection.bestStopIndex === i
-            const muted = projection !== undefined && i > projection.bestStopIndex && value?.worthIt === false
+            // finishing touches never get a verdict; an omen follows the step it is used with
+            const muted = projection !== undefined && i > projection.bestStopIndex && value?.kind !== 'finishing' && value?.worthIt === false
             const branch = s.branch ? BRANCH_LABEL[s.branch] : undefined
             return (
               <li
