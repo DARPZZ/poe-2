@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+// Writes public/prices.json from live sources.
+// Usage: node scripts/update-prices.mjs ["League Name"]   (or env POE2_LEAGUE)
+// On any failure the existing file is kept and the process exits 0, so builds never break.
+
+import { readFile, writeFile, rename } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { fetchSnapshot } from './price-sources.mjs'
+
+const OUT = fileURLToPath(new URL('../public/prices.json', import.meta.url))
+
+async function main() {
+  const league = process.argv[2] || process.env.POE2_LEAGUE || undefined
+  let snap
+  try {
+    snap = await fetchSnapshot({ league })
+    const n = Object.keys(snap.exalts).length
+    if (n < 10) throw new Error(`only ${n} prices`)
+    if (!(snap.divineInExalts > 0) || !(snap.exalts['divine-orb'] > 0)) throw new Error('divine price missing')
+  } catch (e) {
+    const exists = await readFile(OUT, 'utf8').then(() => true, () => false)
+    console.warn(`WARNING: price update failed: ${e.message}. ${exists ? 'Keeping existing public/prices.json.' : 'No prices.json written.'}`)
+    return
+  }
+  await writeFile(OUT + '.tmp', JSON.stringify(snap, null, 2) + '\n')
+  await rename(OUT + '.tmp', OUT)
+  const pick = ['divine-orb', 'chaos-orb', 'orb-of-annulment', 'fracturing-orb', 'perfect-exalted-orb']
+  console.log(`Wrote ${Object.keys(snap.exalts).length} prices (${Object.keys(snap.extra ?? {}).length} named) from ${snap.source}, league "${snap.league}"`)
+  console.log(`1 Divine = ${snap.divineInExalts} ex`)
+  for (const id of pick) if (snap.exalts[id]) console.log(`  ${id}: ${snap.exalts[id]} ex`)
+}
+
+main().catch((e) => {
+  console.warn(`WARNING: ${e.message}`)
+})

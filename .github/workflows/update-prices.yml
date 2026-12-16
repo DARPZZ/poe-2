@@ -1,0 +1,66 @@
+# Refreshes public/prices.json from poe.ninja (fallback poe2scout) every 2 hours,
+# commits it if changed, then builds and deploys the site to GitHub Pages.
+# One-time setup: repo Settings -> Pages -> Source = "GitHub Actions".
+# NOTE: if the repo is not <user>.github.io, set `base: '/<repo-name>/'` in vite.config.ts
+# so assets and prices.json resolve under the Pages sub-path (handled by the integrator).
+# Optional: repo variable POE2_LEAGUE pins a league; otherwise poe.ninja's current league is used.
+name: Update prices & deploy
+
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: prices-deploy
+  cancel-in-progress: false
+
+jobs:
+  update-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Fetch prices
+        run: npm run prices
+        env:
+          POE2_LEAGUE: ${{ vars.POE2_LEAGUE }}
+
+      - name: Commit prices.json if changed
+        run: |
+          if git diff --quiet -- public/prices.json && [ -z "$(git status --porcelain -- public/prices.json)" ]; then
+            echo "No price changes"; exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/prices.json
+          git commit -m "chore: update prices [skip ci]"
+          git push
+
+      - run: npm run build
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
