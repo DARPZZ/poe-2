@@ -1,4 +1,4 @@
-# Refreshes public/prices.json from poe.ninja (fallback poe2scout) every 2 hours,
+# Refreshes public/prices.json from poe.ninja (fallback poe2scout) every 2 days,
 # commits it if changed, then builds and deploys the site to GitHub Pages.
 # One-time setup: repo Settings -> Pages -> Source = "GitHub Actions".
 # NOTE: if the repo is not <user>.github.io, set `base: '/<repo-name>/'` in vite.config.ts
@@ -8,7 +8,7 @@ name: Update prices & deploy
 
 on:
   schedule:
-    - cron: '17 */2 * * *'
+    - cron: '17 3 */2 * *'
   workflow_dispatch:
   push:
     branches: [main]
