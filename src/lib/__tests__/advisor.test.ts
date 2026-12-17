@@ -988,3 +988,111 @@ describe('applyPriceAwareness', () => {
     }
   })
 })
+
+describe('analyzeItem — recommends crafting whenever a sensible craft exists', () => {
+  /** rarePremium with every value lowered to middling rolls (avg ~68% of range on the good mods). */
+  const middlingText = TEXT.rarePremium
+    .replace('+119', '+114').replace('+65', '+62').replace('+114 to maximum Mana', '+108 to maximum Mana')
+    .replace('+45% to Fire', '+44% to Fire').replace('+45% to Cold', '+44% to Cold').replace('+45% to Lightning', '+43% to Lightning')
+
+  it('strong rare (score >= 80) with an open slot: craft, flagged as a high-ceiling gamble', () => {
+    const a = analyzeItem({ ...parseItemText(TEXT.rareOpen), quality: 20 })
+    expect(a.score).toBeGreaterThanOrEqual(80)
+    expect(a.verdict).toBe('craft')
+    expect(a.summary).toMatch(/try crafting/i)
+    expect(a.summary).toMatch(/Next step: add a mod with a Perfect Exalted Orb/)
+    expect(a.summary).toMatch(/already valuable.*gamble with a high ceiling/i)
+    expect(stepCurrencies(a)).toContain('perfect-exalted-orb')
+  })
+
+  it('every craft verdict says to try crafting and names the next step', () => {
+    for (const k of ALL_KEYS) {
+      const a = analyze(k)
+      if (a.verdict !== 'craft') continue
+      expect(a.summary, k).toMatch(/try crafting/i)
+      expect(a.summary, k).toMatch(/Next step: /)
+    }
+  })
+
+  it('perfect full rare: premium, and the summary does not push crafting', () => {
+    const a = analyze('rarePremium')
+    expect(a.verdict).toBe('premium')
+    expect(a.summary).not.toMatch(/try crafting/i)
+    expect(a.summary).toMatch(/nothing sensible is left to craft/i)
+  })
+
+  it('full rare with excellent mods but middling rolls: craft with a Divine (medium risk)', () => {
+    const a = analyzeItem(parseItemText(middlingText))
+    expect(a.verdict).toBe('craft')
+    const div = a.steps.find((s) => s.currency === 'divine-orb')!
+    expect(div.branch).toBe('main')
+    expect(div.risk).toBe('medium')
+    expect(a.summary).toMatch(/Next step: reroll values with a Divine Orb/)
+  })
+
+  it('full rare with filler and good mods: craft regardless of score', () => {
+    const a = analyzeItem({ ...parseItemText(TEXT.rareFullFiller), quality: 20 })
+    expect(a.verdict).toBe('craft')
+    expect(a.summary).toMatch(/try crafting/i)
+  })
+
+  it('never recommends crafting on corrupted, mirrored, unique or vendor items', () => {
+    for (const k of ['rareCorrupted', 'rareMirrored', 'unique', 'uniqueCorrupted', 'rareJunk', 'normalLow', 'magicNoGood'] as const) {
+      const a = analyze(k)
+      expect(a.verdict, k).not.toBe('craft')
+      expect(a.summary, k).not.toMatch(/try crafting/i)
+    }
+  })
+})
+
+describe('applyPriceAwareness — cheaper Exalt tiers instead of giving up', () => {
+  const PRICES = {
+    exalts: {
+      'exalted-orb': 1, 'greater-exalted-orb': 30, 'perfect-exalted-orb': 289, 'omen-of-sinistral-exaltation': 6.3,
+      'fracturing-orb': 436, 'armourers-scrap': 2.2, 'artificers-orb': 1.3, 'divine-orb': 226,
+    } as Record<string, number>,
+  }
+
+  it('cheap high-ilvl base with a great mod: Perfect Exalt drops to a regular Exalt and stays craft', () => {
+    const raw = analyze('rareOpen')
+    expect(raw.verdict).toBe('craft')
+    expect(stepCurrencies(raw)).toContain('perfect-exalted-orb')
+    const a = applyPriceAwareness(raw, PRICES, 5)
+    expect(a.verdict).toBe('craft')
+    const ids = stepCurrencies(a)
+    expect(ids).not.toContain('perfect-exalted-orb')
+    const ex = a.steps.find((s) => s.currency === 'exalted-orb')!
+    expect(ex.branch).toBe('main')
+    expect(ex.title).toMatch(/an Exalted Orb/)
+    expect(ex.effect && ex.effect.kind === 'add-mod' && ex.effect.minTierBonus).toBeFalsy()
+    expect(ex.why).toMatch(/Perfect Exalted Orb costs about 289 ex/)
+    // the omen still sits right before the Exalt it modifies
+    const i = a.steps.indexOf(ex)
+    expect(a.steps[i - 1].effect?.kind).toBe('modifier')
+    // shopping list follows the swap, summary names the cheaper orb
+    const buys = a.shoppingList.map((b) => b.currency)
+    expect(buys).toContain('exalted-orb')
+    expect(buys).not.toContain('perfect-exalted-orb')
+    expect(a.shoppingList.find((b) => b.currency === 'exalted-orb')?.optional).toBeUndefined()
+    expect(a.summary).toMatch(/Next step: add a mod with an Exalted Orb/)
+    expect(a.summary).toMatch(/try crafting/i)
+  })
+
+  it('picks the best affordable tier (Greater) when it fits', () => {
+    // 4x upside limit on a 10 ex item = 40 ex: Perfect (295 with omen) no, Greater (36.3) yes.
+    const a = applyPriceAwareness(analyze('rareOpen'), PRICES, 10)
+    expect(a.verdict).toBe('craft')
+    const g = a.steps.find((s) => s.currency === 'greater-exalted-orb')!
+    expect(g.branch).toBe('main')
+    expect(g.effect && g.effect.kind === 'add-mod' && g.effect.minTierBonus).toBe(true)
+  })
+
+  it('only gives up (sell-as-is) when even the cheapest tier is too expensive', () => {
+    const pricey = { exalts: { ...PRICES.exalts, 'exalted-orb': 50, 'greater-exalted-orb': 120 } }
+    const a = applyPriceAwareness(analyze('rareOpen'), pricey, 5)
+    expect(a.verdict).toBe('sell-as-is')
+    expect(a.steps[0]).toMatchObject({ title: 'Sell as-is', branch: 'main' })
+    expect(a.summary).not.toMatch(/try crafting/i)
+    expect(a.summary).toMatch(/list it as-is/i)
+  })
+})

@@ -636,3 +636,24 @@ describe('simulateEffect (sampling rules)', () => {
     }
   })
 })
+
+describe('projectCraftValue: craft recommendation', () => {
+  it('recommends crafting a strong rare with open slots', () => {
+    const a = analyse(TEXT.rareOpen)
+    const p = projectCraftValue(a, PRICES)!
+    expect(p.recommendCraft).toBe(true)
+    expect(p.expectedProfitExalts!).toBeGreaterThan(0)
+    expect(p.upsideExalts!).toBeGreaterThanOrEqual(p.expectedProfitExalts!)
+    expect(p.recommendStopIndex!).toBeGreaterThanOrEqual(0)
+    expect(p.steps[p.recommendStopIndex!].expectedSellExalts).toBeDefined()
+    expect(p.firstStepIndex!).toBeGreaterThanOrEqual(0)
+    expect(p.firstStepIndex!).toBeLessThanOrEqual(p.recommendStopIndex!)
+  })
+
+  it('does not recommend crafting a full, near-perfect item', () => {
+    const a = analyse(TEXT.rarePremium)
+    const p = projectCraftValue(a, PRICES)!
+    expect(p.recommendCraft).toBe(false)
+    expect(p.recommendStopIndex).toBe(-1)
+  })
+})

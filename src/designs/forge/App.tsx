@@ -272,7 +272,7 @@ function Workbench({ a }: { a: Appraisal }) {
       <div className="min-w-0">
         {a.scan.busy && <ScanProgress progress={a.scan.progress} status={a.scan.status} />}
         {a.error && <ErrorPlate message={a.error} />}
-        {a.analysis && <Results analysis={a.analysis} prices={a.prices} />}
+        {a.analysis && <Results analysis={a.analysis} prices={a.prices} projection={a.projection} />}
       </div>
     </div>
   )
@@ -341,7 +341,7 @@ function FixText({ a }: { a: Appraisal }) {
 
 /* ---------- Results ---------- */
 
-function Results({ analysis, prices }: { analysis: Analysis; prices: PriceSnapshot }) {
+function Results({ analysis, prices, projection: given }: { analysis: Analysis; prices: PriceSnapshot; projection?: CraftProjection }) {
   const { item } = analysis
   const v = VERDICT[analysis.verdict]
   const nameColor = RARITY_COLOR[item.rarity] ?? '#ece6dc'
@@ -349,7 +349,8 @@ function Results({ analysis, prices }: { analysis: Analysis; prices: PriceSnapsh
   const subtitle = item.name ? item.baseType : undefined
   const meta = [item.rarity !== 'Unknown' ? item.rarity : undefined, item.itemClass !== 'Unknown' ? item.itemClass : undefined, item.itemLevel ? `item level ${item.itemLevel}` : undefined].filter(Boolean)
   const listing = useMemo(() => estimateListingPrice(analysis, prices), [analysis, prices])
-  const projection = useMemo(() => projectCraftValue(analysis, prices), [analysis, prices])
+  // The hook already simulates the plan; only re-run it when used without one.
+  const projection = useMemo(() => given ?? projectCraftValue(analysis, prices), [given, analysis, prices])
 
   return (
     <article className="flex flex-col gap-10" aria-labelledby="item-name">
@@ -383,6 +384,8 @@ function Results({ analysis, prices }: { analysis: Analysis; prices: PriceSnapsh
           <SlotGauge label="Open suffixes" n={analysis.openSuffixes} />
         </div>
       </section>
+
+      {projection?.recommendCraft && <TryCrafting p={projection} steps={analysis.steps} div={prices.divineInExalts} />}
 
       {listing && <ListingPrice estimate={listing} prices={prices} ifSoldNow={analysis.verdict === 'craft'} />}
 
@@ -710,6 +713,57 @@ function Potential({ p, steps, div }: { p: CraftProjection; steps: CraftStep[]; 
       )}
       {p.summary && <p className="mt-2 text-sm leading-relaxed text-ash">{p.summary}</p>}
     </div>
+  )
+}
+
+/** Prominent call to action when the simulation says crafting is worth trying. */
+function TryCrafting({ p, steps, div }: { p: CraftProjection; steps: CraftStep[]; div: number | undefined }) {
+  const stop = p.recommendStopIndex ?? -1
+  const target = stop >= 0 ? p.steps[stop] : undefined
+  if (!target || target.expectedSellExalts === undefined) return null
+  const first = p.firstStepIndex !== undefined && p.firstStepIndex >= 0 ? steps[p.firstStepIndex] : undefined
+  const profit = p.expectedProfitExalts
+  const gamble = profit !== undefined && profit < 0
+  return (
+    <section aria-labelledby="try-craft-h" className="ingot rounded-sm border-l-4 border-molten p-5 pl-6 sm:p-6 sm:pl-7">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h3 id="try-craft-h" className="heat-text font-display text-4xl uppercase leading-none tracking-wide sm:text-5xl">Try crafting</h3>
+        <p className="font-cond text-base font-semibold text-steel">
+          {gamble ? 'A gamble with a big upside' : 'Worth more after crafting, on average'}
+        </p>
+      </div>
+      <div className="mt-4 flex flex-wrap items-end gap-x-6 gap-y-3 font-cond">
+        <div>
+          <p className="text-sm font-semibold text-steel">Worth now</p>
+          <p className="text-2xl font-bold tabular-nums text-ash">{formatExalts(p.sellNowExalts, div)}</p>
+        </div>
+        <span aria-hidden className="pb-1 text-2xl text-molten">→</span>
+        <div>
+          <p className="text-sm font-semibold text-steel">Expected after step {stop + 1}</p>
+          <p className="heat-text readout-glow font-display text-5xl leading-none tabular-nums">~{formatExalts(target.expectedSellExalts, div)}</p>
+        </div>
+        {target.bestCaseExalts !== undefined && target.bestCaseExalts > target.expectedSellExalts && (
+          <div>
+            <p className="text-sm font-semibold text-steel">Good roll</p>
+            <p className="text-2xl font-bold tabular-nums text-heat">{formatExalts(target.bestCaseExalts, div)}</p>
+          </div>
+        )}
+      </div>
+      {profit !== undefined && (
+        <p className="mt-3 font-cond text-base">
+          <ProfitTag n={profit} div={div} />
+          <span className="ml-2 text-steel">after {formatExalts(target.cumulativeCostExalts, div)} of currency</span>
+        </p>
+      )}
+      {first && (
+        <p className="mt-3 text-ash">
+          <span className="font-cond font-bold uppercase tracking-wide text-molten">Start with:</span>{' '}
+          {first.title}
+          {first.why && <span className="text-steel"> — {first.why}</span>}
+        </p>
+      )}
+      <p className="mt-2 text-sm text-steel">See the crafting plan below for every step and when to stop.</p>
+    </section>
   )
 }
 

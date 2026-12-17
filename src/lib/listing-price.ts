@@ -59,7 +59,9 @@ export function lookupUniquePrice(name: string | undefined, prices: PriceSnapsho
 
 /**
  * Score (0..100) -> typical price in Exalted Orbs. Log-linear interpolation between anchors;
- * the top end is expressed in divines so it follows the live divine rate.
+ * the top end is expressed in divines so it follows the live divine rate. The advisor score caps at
+ * 100, so the very top of the market (several top-tier mods) is reached through the mod multipliers
+ * in estimateListingPrice, not through this curve alone.
  */
 export function scoreToExalts(score: number, div: number): number {
   const anchors: [number, number][] = [
@@ -70,7 +72,7 @@ export function scoreToExalts(score: number, div: number): number {
     [70, 50],
     [80, 1 * div],
     [90, 4 * div],
-    [100, 12 * div],
+    [100, 20 * div],
   ]
   const s = clamp(Number.isFinite(score) ? score : 0, 0, 100)
   for (let i = 1; i < anchors.length; i++) {
@@ -112,6 +114,50 @@ function qualityShare(item: { quality?: number }): number {
 const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1).replace(/\.0$/, ''))
 
 const isAffix = (m: ModAssessment) => m.mod.kind === 'prefix' || m.mod.kind === 'suffix' || m.mod.kind === 'unknown'
+
+/** 1-based rank of the mod's tier among its definition's tiers (1 = best), or undefined if unknown. */
+function tierRank(m: ModAssessment): number | undefined {
+  const tiers = m.def?.tiers
+  const t = m.mod.tier
+  if (typeof t === 'number' && Number.isFinite(t)) {
+    const idx = tiers ? tiers.findIndex((x) => x.tier === t) : -1
+    return idx >= 0 ? idx + 1 : Math.max(1, t)
+  }
+  const v = m.mod.values?.[0]
+  if (!tiers?.length || typeof v !== 'number' || !Number.isFinite(v)) return undefined
+  const idx = tiers.findIndex((x) => v >= Math.min(x.min, x.max) && v <= Math.max(x.min, x.max))
+  if (idx >= 0) return idx + 1
+  return v > Math.max(tiers[0].min, tiers[0].max) ? 1 : undefined
+}
+
+/**
+ * How strong a great mod is, 0.48..1: tier (T1 best), roll within the tier and buyer demand.
+ * Missing information counts as "decent", never as perfect. Each part only rises as the mod gets
+ * better, so the price stays monotone in mod quality.
+ */
+function greatStrength(m: ModAssessment): number {
+  const rank = tierRank(m)
+  const tierW = rank === undefined ? 0.85 : rank <= 1 ? 1 : rank === 2 ? 0.85 : 0.7
+  const rq = m.rollQuality
+  const rollW = typeof rq === 'number' && Number.isFinite(rq) ? 0.8 + 0.2 * clamp(rq / 100, 0, 1) : 0.9
+  const value = m.def?.value
+  const demandW = typeof value === 'number' && Number.isFinite(value) ? clamp(0.85 + 0.05 * (value - 6), 0.85, 1) : 1
+  return tierW * rollW * demandW
+}
+
+/**
+ * Premium for stacking several top mods: the number of strong mods is what drives a rare's price,
+ * and it is super-linear (3 great mods is a nice item; 6 perfect T1 mods is a chase item).
+ * 1x up to 3 "full-strength" great mods, then exp(0.18 * excess^2): ~1.2x at 4, ~2x at 5, ~5x at 6.
+ */
+const STACK_FROM = 3
+const STACK_K = 0.18
+const STACK_MAX_EXCESS = 3
+function stackPremium(greatMods: ModAssessment[]): number {
+  const strength = greatMods.reduce((s, m) => s + greatStrength(m), 0)
+  const excess = clamp(strength - STACK_FROM, 0, STACK_MAX_EXCESS)
+  return Math.exp(STACK_K * excess * excess)
+}
 
 /** Build the final, rounded, consistent estimate from a raw centre and a range multiplier pair. */
 function finish(
@@ -254,8 +300,10 @@ export function estimateListingPrice(analysis: Analysis, prices: PriceSnapshot):
 
   let centre = scoreToExalts(curveScore, div) * qualityFactor
 
-  // great mods are what buyers pay for; the score already rewards them, so this bump is modest
+  // great mods are what buyers pay for; the score already rewards them, so this bump is modest...
   centre *= 1 + 0.15 * Math.min(great.length, 4)
+  // ...until there are more than three strong ones: then the price climbs steeply (top of the market)
+  centre *= stackPremium(great)
   // good mods: smaller bump
   centre *= 1 + 0.08 * Math.min(good.length, 6)
   // how well the good/great mods rolled: 0.75x (bottom rolls) .. 1.25x (perfect rolls)

@@ -12,6 +12,8 @@ const SCOUT = 'https://api.poe2scout.com/poe2'
 const NINJA_TYPES = ['Currency', 'Ritual', 'Essences', 'Runes', 'SoulCores', 'Abyss', 'Breach']
 /** poe2scout categories that map to the above. */
 const SCOUT_CATEGORIES = new Set(['currency', 'ritual', 'essences', 'runes', 'abyss', 'breach'])
+/** Currency-like (non-unique) poe2scout categories; the snapshot's `exalts` ids all come from these / NINJA_TYPES. */
+export const SCOUT_CURRENCY_CATEGORIES = SCOUT_CATEGORIES
 /** poe.ninja stash item overview types that hold unique items (see https://poe.ninja/docs/api). */
 const NINJA_UNIQUE_TYPES = [
   'UniqueWeapons',

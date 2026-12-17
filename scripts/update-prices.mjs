@@ -24,6 +24,15 @@ async function main() {
   }
   await writeFile(OUT + '.tmp', JSON.stringify(snap, null, 2) + '\n')
   await rename(OUT + '.tmp', OUT)
+  // Rolling currency history for the Market view. Must never break the price update.
+  try {
+    // Hourly poe2scout points since the newest one (one consistent source); falls back to this snapshot.
+    const { updateHistory } = await import('./price-history.mjs')
+    const { history, mode, added } = await updateHistory(snap)
+    console.log(`price-history.json (${mode}): +${added} points, ${history.points.length} points x ${history.ids.length} ids`)
+  } catch (e) {
+    console.warn(`WARNING: price history not updated: ${e.message}`)
+  }
   const pick = ['divine-orb', 'chaos-orb', 'orb-of-annulment', 'fracturing-orb', 'perfect-exalted-orb']
   console.log(`Wrote ${Object.keys(snap.exalts).length} prices (${Object.keys(snap.extra ?? {}).length} named) from ${snap.source}, league "${snap.league}"`)
   console.log(`1 Divine = ${snap.divineInExalts} ex`)

@@ -1,5 +1,6 @@
-# Refreshes public/prices.json from poe.ninja (fallback poe2scout) every 2 days,
-# commits it if changed, then builds and deploys the site to GitHub Pages.
+# Refreshes public/prices.json from poe.ninja (fallback poe2scout) every 6 hours, appends a point to
+# public/price-history.json (21-day rolling currency history for the Market view), commits both if
+# changed, then builds and deploys the site to GitHub Pages.
 # One-time setup: repo Settings -> Pages -> Source = "GitHub Actions".
 # The build sets VITE_BASE=/<repo-name>/ so assets and prices.json resolve under the Pages sub-path.
 # Optional: repo variable POE2_LEAGUE pins a league; otherwise poe.ninja's current league is used.
@@ -7,7 +8,7 @@ name: Update prices & deploy
 
 on:
   schedule:
-    - cron: '17 3 */2 * *'
+    - cron: '7 */6 * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -46,17 +47,18 @@ jobs:
         env:
           POE2_LEAGUE: ${{ vars.POE2_LEAGUE }}
 
-      - name: Commit prices.json if changed
+      - name: Commit prices.json and price-history.json if changed
         run: |
-          if git diff --quiet -- public/prices.json && [ -z "$(git status --porcelain -- public/prices.json)" ]; then
+          FILES="public/prices.json public/price-history.json"
+          if [ -z "$(git status --porcelain -- $FILES)" ]; then
             echo "No price changes"; exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/prices.json
+          git add -- $FILES
           git commit -m "chore: update prices [skip ci]"
           # main may have moved while this job ran (e.g. a push during the run).
-          # Rebase onto it and retry; on a prices.json conflict keep our fresh data
+          # Rebase onto it and retry; on a prices.json / price-history.json conflict keep our fresh data
           # (during a rebase, "theirs" is the commit being replayed = ours).
           for attempt in 1 2 3 4 5; do
             git pull --rebase -X theirs origin main && git push origin HEAD:main && exit 0
@@ -64,7 +66,7 @@ jobs:
             git rebase --abort 2>/dev/null || true
             sleep $((attempt * 5))
           done
-          echo "::warning::Could not push updated prices.json after 5 attempts; deploying anyway"
+          echo "::warning::Could not push updated prices after 5 attempts; deploying anyway"
 
       # Run the tests again against the freshly fetched prices.json before deploying.
       - name: Run tests (fresh prices)

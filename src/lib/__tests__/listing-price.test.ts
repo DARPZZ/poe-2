@@ -175,8 +175,9 @@ describe('scoreToExalts', () => {
     expect(scoreToExalts(25, 200)).toBeCloseTo(1, 6)
     expect(scoreToExalts(70, 200)).toBeCloseTo(50, 6)
     expect(scoreToExalts(80, 200)).toBeCloseTo(200, 6)
-    expect(scoreToExalts(100, 200)).toBeCloseTo(2400, 6)
-    expect(scoreToExalts(100, 300)).toBeCloseTo(3600, 6)
+    expect(scoreToExalts(90, 200)).toBeCloseTo(800, 6)
+    expect(scoreToExalts(100, 200)).toBeCloseTo(4000, 6)
+    expect(scoreToExalts(100, 300)).toBeCloseTo(6000, 6)
   })
 
   it('is monotonic non-decreasing in score for realistic divine rates', () => {
@@ -773,7 +774,10 @@ Item Level: 82
       checkInvariants(q0, 200)
       checkInvariants(q20, 200)
       expect(q20.suggestExalts).toBeGreaterThanOrEqual(q0.suggestExalts)
-      expect(q20.suggestExalts / q0.suggestExalts).toBeLessThanOrEqual(1.06)
+      expect(q20.centreExalts / q0.centreExalts).toBeLessThanOrEqual(1.06)
+      // the listed price may cross at most one rounding step (whole divines above 5 div)
+      const step = q0.listIn === 'divine-orb' ? (q0.suggestExalts < 5 * 200 ? 100 : 200) : q0.suggestExalts > 150 ? 10 : 5
+      expect(q20.suggestExalts - q0.suggestExalts).toBeLessThanOrEqual(Math.max(step, q0.suggestExalts * 0.06))
       // and quality never makes it cheaper than the same item without it
       const qOnly = estimateListingPrice(mkAnalysis({ score: base, mods, item: { quality: 20 } }), snap())!
       expect(qOnly.suggestExalts).toBeLessThanOrEqual(q20.suggestExalts)
@@ -790,5 +794,106 @@ Item Level: 82
     const at = (quality: number) =>
       estimateListingPrice(mkAnalysis({ score: 80 + (quality / 20) * 3, item: { rarity: 'Unique', name: 'Nope', quality } }), snap())!
     expect(at(20).suggestExalts / at(0).suggestExalts).toBeLessThanOrEqual(1.06)
+  })
+})
+
+describe('estimateListingPrice: top-end rares', () => {
+  const DIV = 200
+  const divs = (e: ListingEstimate) => e.centreExalts / DIV
+  /** A great mod with a real definition: `tier` is the rank among 6 tiers (1 = best). */
+  function greatMod(kind: ModKind, tier: number, rollQuality: number, value = 9): ModAssessment {
+    const tiers = [1, 2, 3, 4, 5, 6].map((t) => ({ tier: t, ilvl: 90 - t * 10, min: 100 - t * 10, max: 109 - t * 10 }))
+    return {
+      mod: { text: `T${tier} ${kind}`, kind, values: [], tier },
+      def: { id: `m-${kind}-${tier}`, group: `g-${kind}`, kind, text: '', tags: [], tiers, value } as unknown as ModAssessment['def'],
+      rating: 'great',
+      comment: '',
+      rollQuality,
+    }
+  }
+  const sixPerfect = (['prefix', 'prefix', 'prefix', 'suffix', 'suffix', 'suffix'] as const).map((k) => greatMod(k, 1, 100))
+  const price = (score: number, mods: ModAssessment[]) => estimateListingPrice(mkAnalysis({ score, mods }), snap())!
+
+  it('prices a near-perfect 6 x T1 rare well above 50 divine', () => {
+    const e = price(100, sixPerfect)
+    checkInvariants(e, DIV)
+    expect(e.listIn).toBe('divine-orb')
+    expect(divs(e)).toBeGreaterThan(100)
+    expect(divs(e)).toBeLessThan(500)
+    expect(e.note).toMatch(/^~price \d+ divine$/)
+    // the test-helper mods without tier data also clear 50 div
+    expect(divs(price(100, MOD_MIXES.perfect))).toBeGreaterThan(50)
+  })
+
+  it('separates items inside the score-100 band by their mods', () => {
+    const four = [greatMod('prefix', 2, 60), greatMod('prefix', 2, 60), greatMod('suffix', 2, 60), greatMod('suffix', 2, 60), mkMod('good', 'suffix', 50)]
+    const five = [...sixPerfect.slice(0, 5).map((m) => greatMod(m.mod.kind, 1, 80)), mkMod('good', 'suffix', 70)]
+    const p4 = divs(price(100, four))
+    const p5 = divs(price(100, five))
+    const p6 = divs(price(100, sixPerfect))
+    expect(p4).toBeGreaterThan(12)
+    expect(p4).toBeLessThan(50)
+    expect(p5).toBeGreaterThan(p4)
+    expect(p6).toBeGreaterThan(p5 * 1.5)
+  })
+
+  it('keeps mid items in the same ballpark as before', () => {
+    // previous model: score 70, two great (rq 90/80) -> 50 x 1.3 x 1.175 ~ 76 exalted
+    const mid = price(70, MOD_MIXES.twoGreat)
+    expect(mid.centreExalts).toBeGreaterThan(65)
+    expect(mid.centreExalts).toBeLessThan(90)
+    expect(mid.listIn).toBe('exalted-orb')
+    // three great mods at score 70 get no stacking premium: 50 x 1.45 x 1.25
+    const three = price(70, [greatMod('prefix', 1, 100), greatMod('prefix', 1, 100), greatMod('suffix', 1, 100)])
+    expect(three.centreExalts).toBeCloseTo(50 * 1.45 * 1.25, 6)
+    for (const s of [0, 20, 40, 55, 70]) {
+      expect(scoreToExalts(s, DIV)).toBeLessThanOrEqual(50 + 1e-9)
+    }
+  })
+
+  it('is monotone: better tiers, better rolls, more great mods never lower the price', () => {
+    for (const score of [40, 70, 90, 100]) {
+      // tier: T6 -> T1
+      for (let n = 1; n <= 6; n++) {
+        let prev = 0
+        for (let tier = 6; tier >= 1; tier--) {
+          const c = price(score, sixPerfect.slice(0, n).map((m) => greatMod(m.mod.kind, tier, 50))).centreExalts
+          expect(c).toBeGreaterThanOrEqual(prev - 1e-9)
+          prev = c
+        }
+      }
+      // roll quality on every great mod
+      let prev = 0
+      for (let rq = 0; rq <= 100; rq += 5) {
+        const c = price(score, sixPerfect.map((m) => greatMod(m.mod.kind, 1, rq))).centreExalts
+        expect(c).toBeGreaterThanOrEqual(prev - 1e-9)
+        prev = c
+      }
+      // demand
+      prev = 0
+      for (let value = 5; value <= 10; value++) {
+        const c = price(score, sixPerfect.map((m) => greatMod(m.mod.kind, 1, 80, value))).centreExalts
+        expect(c).toBeGreaterThanOrEqual(prev - 1e-9)
+        prev = c
+      }
+      // upgrading good mods to great one at a time (same rolls)
+      prev = 0
+      for (let g = 0; g <= 6; g++) {
+        const mods = sixPerfect.map((m, i) => (i < g ? greatMod(m.mod.kind, 1, 80) : { ...mkMod('good', m.mod.kind, 80) }))
+        const c = price(score, mods).centreExalts
+        expect(c).toBeGreaterThan(prev)
+        prev = c
+      }
+    }
+  })
+
+  it('handles big numbers: divine rounding and range stay consistent', () => {
+    for (const div of [80, 200, 500]) {
+      const e = estimateListingPrice(mkAnalysis({ score: 100, mods: sixPerfect, item: { quality: 20 } }), snap({ divineInExalts: div }))!
+      checkInvariants(e, div)
+      expect(e.lowExalts).toBeLessThan(e.suggestExalts)
+      expect(e.highExalts).toBeGreaterThan(e.suggestExalts)
+      expect(Number.isInteger(e.suggestExalts / div)).toBe(true)
+    }
   })
 })

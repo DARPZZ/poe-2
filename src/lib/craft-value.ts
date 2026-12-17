@@ -69,6 +69,20 @@ export interface CraftProjection {
   summary: string
   /** Number of simulated outcomes per step (for transparency). */
   samples: number
+  /**
+   * True when crafting is worth trying: either it pays on average at the best stopping point, or the
+   * realistic upside is big (the optimistic outcome at least doubles the item's value after costs)
+   * while the expected loss stays small relative to the item.
+   */
+  recommendCraft?: boolean
+  /** Expected gain vs selling now (after costs) at the best main-line stopping point; negative = expected loss. */
+  expectedProfitExalts?: number
+  /** Optimistic gain vs selling now (≈90th percentile sell price minus costs) at the best main-line step for it. */
+  upsideExalts?: number
+  /** Main-line step index the recommendation aims for (bestStopIndex, or the step with the biggest upside); -1 when none. */
+  recommendStopIndex?: number
+  /** First main-line step that changes the item (what to do first); -1 when none. */
+  firstStepIndex?: number
 }
 
 // ---------------------------------------------------------------------------
@@ -758,10 +772,51 @@ export function projectCraftValue(analysis: Analysis, prices: PriceSnapshot): Cr
     potential = Math.max(potential, v.bestCaseExalts ?? 0)
   }
 
+  // Should the user try crafting? Expected profit at the best stop, and the biggest optimistic gain.
+  let expectedProfit = Number.NEGATIVE_INFINITY
+  let upside = Number.NEGATIVE_INFINITY
+  let upsideIdx = -1
+  for (const i of mainIdx) {
+    const v = out[i]
+    const gain = (v.bestCaseExalts ?? 0) - v.cumulativeCostExalts - sellNow
+    if (gain > upside + 1e-9) {
+      upside = gain
+      upsideIdx = i
+    }
+    expectedProfit = Math.max(expectedProfit, v.expectedProfitExalts ?? Number.NEGATIVE_INFINITY)
+  }
+  if (bestStopIndex >= 0) expectedProfit = out[bestStopIndex].expectedProfitExalts ?? expectedProfit
+  let recommendCraft = false
+  let recommendStopIndex = -1
+  if (mainIdx.length && Number.isFinite(expectedProfit)) {
+    // Ignore tiny gains that are within simulation noise.
+    const minGain = Math.max(0.5, sellNow * 0.03)
+    const pays = bestStopIndex >= 0 && expectedProfit > minGain
+    // Big upside (best case at least doubles the value, or 10+ ex on vendor trash) with a small expected loss.
+    const bigUpside = upsideIdx >= 0 && upside >= Math.max(sellNow, 10)
+    const lossAtUpside = -(out[upsideIdx]?.expectedProfitExalts ?? Number.NEGATIVE_INFINITY)
+    const acceptableLoss = lossAtUpside <= Math.max(2, sellNow * 0.2)
+    if (pays) {
+      recommendCraft = true
+      recommendStopIndex = bestStopIndex
+    } else if (bigUpside && acceptableLoss) {
+      recommendCraft = true
+      recommendStopIndex = upsideIdx
+      expectedProfit = out[upsideIdx].expectedProfitExalts ?? expectedProfit
+    }
+  }
+  // What to do first: the first main-line action (an omen counts: it is used first), skipping finishing touches.
+  const firstStepIndex = plan.findIndex(
+    (s, i) => (s.branch ?? 'main') === 'main' && out[i].kind !== 'finishing' && !!s.effect && s.effect.kind !== 'none',
+  )
+
   const fmt = (n: number) => formatExalts(n, divineRate(prices))
   let summary: string
   if (!mainIdx.length) {
     summary = "These steps can't be projected; price the item as it is."
+  } else if (bestStopIndex === -1 && recommendCraft) {
+    const target = out[recommendStopIndex]
+    summary = `A gamble worth taking: up to step ${recommendStopIndex + 1} you lose about ${fmt(Math.max(0, -(target.expectedProfitExalts ?? 0)))} on average, but a good roll could take it to ${fmt(target.bestCaseExalts ?? 0)}.`
   } else if (bestStopIndex === -1) {
     summary = sellNow > 0
       ? 'Selling now is best: crafting is expected to lose value.'
@@ -783,5 +838,10 @@ export function projectCraftValue(analysis: Analysis, prices: PriceSnapshot): Cr
     potentialExalts: r1(potential),
     summary,
     samples: SAMPLES,
+    recommendCraft,
+    ...(Number.isFinite(expectedProfit) ? { expectedProfitExalts: r1(expectedProfit) } : {}),
+    ...(Number.isFinite(upside) ? { upsideExalts: r1(upside) } : {}),
+    recommendStopIndex,
+    firstStepIndex,
   }
 }

@@ -5,9 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { recognizeImage } from '../lib/ocr'
 import { parseItemText } from '../lib/parser'
 import { analyzeItem, applyPriceAwareness } from '../lib/advisor'
-import { estimateListingPrice } from '../lib/listing-price'
+import { divineRate, estimateListingPrice } from '../lib/listing-price'
+import { projectCraftValue, type CraftProjection } from '../lib/craft-value'
 import type { Analysis, ParsedItem } from '../lib/types'
-import { fallbackPrices, loadPrices, type PriceSnapshot } from '../lib/prices'
+import { fallbackPrices, formatExalts, loadPrices, type PriceSnapshot } from '../lib/prices'
 
 export interface ScanState {
   busy: boolean
@@ -33,7 +34,7 @@ export function useAppraisal() {
   const run = useRef(0)
 
   // Drop / demote plan steps that cost more than the item is worth. Recomputed when live prices arrive.
-  const analysis = useMemo(() => {
+  const priced = useMemo(() => {
     if (!rawAnalysis) return undefined
     try {
       const value = estimateListingPrice(rawAnalysis, prices)?.centreExalts
@@ -43,6 +44,23 @@ export function useAppraisal() {
       return rawAnalysis
     }
   }, [rawAnalysis, prices])
+
+  // Simulate the crafting plan once; designs read it from here instead of re-running it.
+  const projection = useMemo(() => {
+    if (!priced) return undefined
+    try {
+      return projectCraftValue(priced, prices)
+    } catch (e) {
+      console.error(e)
+      return undefined
+    }
+  }, [priced, prices])
+
+  // When the simulation says crafting is worth trying, say so in the verdict.
+  const analysis = useMemo(
+    () => (priced ? applyCraftProjection(priced, projection, prices) : undefined),
+    [priced, projection, prices],
+  )
 
   useEffect(() => {
     let alive = true
@@ -202,6 +220,8 @@ export function useAppraisal() {
     /** Re-run the analysis on the (corrected) scanned text. */
     reanalyse: () => analyse(scannedText),
     analysis,
+    /** Monte-Carlo projection of the crafting plan for `analysis` (undefined when nothing to project). */
+    projection,
     error,
     prices,
     pricesLoading,
@@ -212,6 +232,42 @@ export function useAppraisal() {
     enableAutoRead,
     reset,
   }
+}
+
+/**
+ * Upgrade a 'sell-as-is' / 'premium' verdict to 'craft' when the projection recommends crafting, and
+ * add a one-line reason to the summary. A 'craft' verdict the simulation expects to lose money keeps its
+ * verdict but gets a caution. Vendor items, uniques, corrupted and mirrored items are left alone.
+ */
+export function applyCraftProjection(analysis: Analysis, projection: CraftProjection | undefined, prices: PriceSnapshot): Analysis {
+  if (!projection) return analysis
+  const { item } = analysis
+  if (item.rarity === 'Unique' || item.corrupted || item.mirrored) return analysis
+  const fmt = (n: number) => formatExalts(n, divineRate(prices))
+  const stop = projection.recommendStopIndex ?? -1
+  const target = stop >= 0 ? projection.steps[stop] : undefined
+
+  if (projection.recommendCraft && target?.expectedSellExalts !== undefined && (analysis.verdict === 'sell-as-is' || analysis.verdict === 'premium')) {
+    const profit = projection.expectedProfitExalts ?? 0
+    const gain = profit >= 0 ? `expected +${fmt(profit)} after costs` : `about ${fmt(-profit)} expected loss, but big upside`
+    const best = target.bestCaseExalts !== undefined && target.bestCaseExalts > target.expectedSellExalts
+      ? `, up to ${fmt(target.bestCaseExalts)} on a good roll`
+      : ''
+    return {
+      ...analysis,
+      verdict: 'craft',
+      summary: `${analysis.summary} Crafting could take it to ~${fmt(target.expectedSellExalts)} (${gain}${best}).`,
+    }
+  }
+
+  const loss = projection.expectedProfitExalts
+  if (analysis.verdict === 'craft' && !projection.recommendCraft && loss !== undefined && loss < 0 && projection.sellNowExalts > 0) {
+    return {
+      ...analysis,
+      summary: `${analysis.summary} Careful: at current prices the simulated crafts lose about ${fmt(-loss)} on average.`,
+    }
+  }
+  return analysis
 }
 
 /** PoE 2's Ctrl+C item text starts with "Item Class:" and has a "Rarity:" line. */

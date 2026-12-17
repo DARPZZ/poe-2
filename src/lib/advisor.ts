@@ -428,6 +428,26 @@ const canHaveSockets = (cls: ItemClass) => WEAPON_CLASSES.includes(cls) || ARMOU
 // Main entry
 // ---------------------------------------------------------------------------
 
+/** Effects that finish an item (or modify the next step) rather than being the craft itself. */
+const FINISH_KINDS = new Set<StepEffect['kind']>(['quality', 'socket', 'modifier', 'none'])
+
+/** The first main-line crafting step: what the user should actually do next. */
+function primaryStep(steps: CraftStep[]): { step: CraftStep; omen?: CraftStep } | undefined {
+  const i = steps.findIndex((s) => (s.branch ?? 'main') === 'main' && s.currency && !FINISH_KINDS.has(s.effect?.kind ?? 'none'))
+  if (i < 0) return undefined
+  const prev = steps[i - 1]
+  return { step: steps[i], omen: prev?.effect?.kind === 'modifier' && prev.currency && (prev.branch ?? 'main') === 'main' ? prev : undefined }
+}
+
+/** "Next step: …" sentence for a craft summary, built from the plan so it always matches the steps. */
+function nextMove(steps: CraftStep[]): string {
+  const p = primaryStep(steps)
+  if (!p) return 'A little crafting should add value.'
+  const t = p.step.title
+  const omen = p.omen?.currency ? ` (with an ${cname(p.omen.currency, 'omen')})` : ''
+  return `Next step: ${t.charAt(0).toLowerCase()}${t.slice(1)}${omen}.`
+}
+
 export function analyzeItem(item: ParsedItem): Analysis {
   const warnings: string[] = []
   const steps: CraftStep[] = []
@@ -664,7 +684,9 @@ export function analyzeItem(item: ParsedItem): Analysis {
     }
 
     if (open > 0 && good.length >= 1) {
-      verdict = score >= 80 ? 'premium' : 'craft'
+      // An open slot next to good mods is exactly where crafting pays most — always worth trying.
+      // Strong items are still 'craft'; the summary flags them as a high-ceiling gamble.
+      verdict = 'craft'
       // Choose a side via omen if both are open and one pool is clearly better.
       const pChance = openP ? hitChance(item, ['prefix'], presentGroups) : undefined
       const sChance = openS ? hitChance(item, ['suffix'], presentGroups) : undefined
@@ -719,9 +741,8 @@ export function analyzeItem(item: ParsedItem): Analysis {
         ])
       }
     } else if (badRemovable.length && good.length >= 2) {
-      // Full (or no good room) but a bad mod is blocking a better item.
-      // Already-strong items stay 'premium': the fix is optional upside.
-      verdict = score >= 80 ? 'premium' : 'craft'
+      // Full (or no good room) but a bad mod is blocking a better item: replacing it is the craft.
+      verdict = 'craft'
       const lowest = Math.min(...affixes.filter((a) => !a.mod.fractured && a.modLevel !== undefined).map((a) => a.modLevel!))
       const lowestMods = affixes.filter((a) => !a.mod.fractured && a.modLevel === lowest)
       const whittleHitsBad = lowestMods.length > 0 && lowestMods.every((a) => a.rating === 'filler' || a.rating === 'ok')
@@ -765,10 +786,18 @@ export function analyzeItem(item: ParsedItem): Analysis {
           hitChance(item, [badSide], presentGroups)),
         { why: `Refills the freed ${badSide} slot` })
       }
-    } else if (open === 0 && good.length >= 3 && avgGoodRoll !== undefined && avgGoodRoll < 50 && filler.length === 0) {
+    } else if (
+      open === 0 && filler.length === 0 && avgGoodRoll !== undefined &&
+      ((good.length >= 3 && avgGoodRoll < 50) || (great.length >= 2 && avgGoodRoll < 70))
+    ) {
+      // Full of wanted mods but the numbers are low/middling: a Divine is the craft.
       verdict = 'craft'
+      const low = avgGoodRoll < 50
       add(step('divine-orb', 'Divine Orb', (n) => `Reroll values with a ${n}`,
-        `All mods are wanted but rolls are low (avg ${Math.round(avgGoodRoll)}% of range). A Divine rerolls numbers only — no risk to the mods.`, 'low', REROLL_VALUES),
+        low
+          ? `All mods are wanted but rolls are low (avg ${Math.round(avgGoodRoll)}% of range). A Divine rerolls numbers only — no risk to the mods.`
+          : `Excellent mods with middling rolls (avg ${Math.round(avgGoodRoll)}% of range). A Divine rerolls numbers only — the mods stay, but the new values can land lower too, so it is a gamble with a high ceiling.`,
+        low ? 'low' : 'medium', REROLL_VALUES),
       { why: 'Reroll the low values (mods stay)' })
     } else if (open === 0) {
       verdict = score >= 70 ? 'premium' : score >= 35 ? 'sell-as-is' : 'vendor'
@@ -857,16 +886,19 @@ export function analyzeItem(item: ParsedItem): Analysis {
   // ---- 8. Summary --------------------------------------------------------
   const archTxt = arch ? ` ${arch.name} item` : ' item'
   const goodTxt = good.length ? `${good.length} good mod${good.length > 1 ? 's' : ''}` : 'no standout mods'
-  const firstStep = steps.find((s) => s.currency)?.title
   let summary: string
   if (item.unidentified) summary = 'Unidentified — its mods are hidden, so there is nothing to judge yet. Identify it and re-run the analysis.'
   else switch (verdict) {
     case 'premium':
-      summary = `Strong${archTxt} with ${goodTxt} — this one is worth real currency. ${steps.some((s) => s.risk === 'medium' || s.risk === 'high') && open ? 'You can push it further, but selling as-is is already a good outcome.' : 'Price-check carefully and list it.'}`
+      summary = `Strong${archTxt} with ${goodTxt} — this one is worth real currency. Nothing sensible is left to craft, so price-check carefully and list it.`
       break
-    case 'craft':
-      summary = `Promising${archTxt} with ${goodTxt}${open ? ` and ${open} open slot${open > 1 ? 's' : ''}` : ''}. ${firstStep ? `Next move: ${firstStep.charAt(0).toLowerCase()}${firstStep.slice(1)}.` : 'A little crafting should add value.'}`
+    case 'craft': {
+      const valuable = item.rarity === 'Rare' && score >= 80
+      summary = `${valuable ? 'Strong' : 'Promising'}${archTxt} with ${goodTxt}${open ? ` and ${open} open slot${open > 1 ? 's' : ''}` : ''} — try crafting it. ${nextMove(steps)}`
+      if (valuable)
+        summary += " It's already valuable as-is, so the craft is a gamble with a high ceiling; if you'd rather take the safe price, list it now."
       break
+    }
     case 'sell-as-is':
       summary = `Decent${archTxt} with ${goodTxt}, but crafting further probably won't pay off. List it at a fair price.`
       break
@@ -894,16 +926,33 @@ export function analyzeItem(item: ParsedItem): Analysis {
 
 /** A main step (with its omen) costing more than this many times the item's value is demoted. */
 const DEMOTE_RATIO = 1.5
+/**
+ * Same limit for a craft on an item with an excellent mod and an open slot: its upside is judged
+ * against what it can become, not only what it is worth now (a cheap base can jump in value).
+ */
+const UPSIDE_RATIO = 4
 /** An optional / alternative step (with its omen) costing more than this many times the item's value is dropped. */
 const DROP_RATIO = 1
 
+/** Cheaper Exalted Orb tiers to fall back to, best first. */
+const EXALT_FALLBACK: Record<string, string[]> = {
+  'perfect-exalted-orb': ['greater-exalted-orb', 'exalted-orb'],
+  'greater-exalted-orb': ['exalted-orb'],
+}
+/** Minimum modifier level each Exalted Orb tier guarantees (mirrors the plan builder). */
+const EXALT_MIN_LEVEL: Record<string, number> = { 'perfect-exalted-orb': 50, 'greater-exalted-orb': 35, 'exalted-orb': 0 }
+
 const fmtEx = (n: number) => (n >= 10 ? String(Math.round(n)) : String(Math.round(n * 10) / 10))
+const article = (name: string) => (/^[aeiou]/i.test(name) ? 'an' : 'a')
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
  * analyzeItem builds its plan without prices. This adjusts the plan to what the currency costs
  * against what the item is worth (`itemValueExalts`, e.g. the listing estimate):
  *  - optional / alternative steps that cost more than the item is worth are dropped;
- *  - main steps that cost more than 1.5x the item's value become optional ("Optional (pricey): ...");
+ *  - a main step that costs too much (1.5x the item's value, 4x for a craft with an excellent mod
+ *    and an open slot) first drops to a cheaper Exalted Orb tier (Perfect -> Greater -> regular);
+ *    only if no tier is affordable does it become optional ("Optional (pricey): ...");
  *  - an omen (modifier step) is always judged, kept or dropped together with the step it modifies,
  *    and an "Alternative, then: ..." step together with the alternative before it;
  *  - the shopping list is pruned to match; a craft plan left without main steps becomes "Sell as-is".
@@ -921,6 +970,10 @@ export function applyPriceAwareness(
     const p = id ? table[id] : undefined
     return typeof p === 'number' && Number.isFinite(p) && p > 0 ? p : 0
   }
+  const openP = analysis.openPrefixes ?? 0
+  const openS = analysis.openSuffixes ?? 0
+  const upside = analysis.verdict === 'craft' && openP + openS > 0 && analysis.mods.some((m) => m.rating === 'great')
+  const mainLimit = value * (upside ? UPSIDE_RATIO : DEMOTE_RATIO)
 
   // Group steps: an omen + the step it modifies; an alternative + its "then" follow-ups.
   const groups: CraftStep[][] = []
@@ -935,7 +988,36 @@ export function applyPriceAwareness(
     groups.push(g)
   }
 
+  /** The same Exalt step with a cheaper tier of the orb. */
+  const presentGroups = new Set(analysis.mods
+    .filter((m) => m.def && !['implicit', 'enchant', 'rune'].includes(m.mod.kind))
+    .map((m) => m.def!.group))
+  const downgrade = (s: CraftStep, to: string, cost: number): CraftStep => {
+    const from = s.currency!
+    const oldName = cname(from, from)
+    const newName = cname(to, to)
+    const title = s.title
+      .replace(new RegExp(`\\ban? ${escapeRe(oldName)}`), `${article(newName)} ${newName}`)
+      .replace(oldName, newName)
+    const out: CraftStep = {
+      ...s, currency: to, title,
+      why: `${s.why} A ${oldName} costs about ${fmtEx(priceOf(from))} ex, too much for an item worth about ${fmtEx(value)} ex, so use ${article(newName)} ${newName} (this step then costs about ${fmtEx(cost)} ex) — cheaper, with less control over the new mod's tier.`,
+    }
+    if (s.effect?.kind === `add-mod`) {
+      const effect = { ...s.effect }
+      if (to === 'exalted-orb') delete effect.minTierBonus
+      else effect.minTierBonus = true
+      out.effect = effect
+      const sides: ('prefix' | 'suffix')[] = effect.side ? [effect.side] : [...(openP ? ['prefix' as const] : []), ...(openS ? ['suffix' as const] : [])]
+      const chance = sides.length ? hitChance(analysis.item, sides, presentGroups, EXALT_MIN_LEVEL[to] ?? 0) : undefined
+      if (chance !== undefined) out.successChance = round(clamp(chance, 0, 1))
+      else delete out.successChance
+    }
+    return out
+  }
+
   const steps: CraftStep[] = []
+  const swapped = new Map<string, string>() // currency id -> cheaper tier used instead
   let changed = false
   for (const g of groups) {
     const branch = g[g.length - 1].branch ?? 'main'
@@ -948,13 +1030,27 @@ export function applyPriceAwareness(
       changed = true
       continue
     }
-    if (branch === 'main' && cost > value * DEMOTE_RATIO) {
+    if (branch === 'main' && cost > mainLimit) {
       changed = true
+      // Prefer a cheaper Exalted Orb tier over giving up on the craft.
+      const k = g.findIndex((s) => s.currency && EXALT_FALLBACK[s.currency])
+      const fallback = k >= 0
+        ? EXALT_FALLBACK[g[k].currency!].find((id) => {
+          const p = priceOf(id)
+          return p > 0 && cost - priceOf(g[k].currency) + p <= mainLimit
+        })
+        : undefined
+      if (fallback) {
+        const newCost = cost - priceOf(g[k].currency) + priceOf(fallback)
+        swapped.set(g[k].currency!, fallback)
+        g.forEach((s, j) => steps.push(j === k ? downgrade(s, fallback, newCost) : s))
+        continue
+      }
       const note = ` Costs about ${fmtEx(cost)} ex, more than the item is worth (about ${fmtEx(value)} ex); only do it if you want the item for yourself.`
-      g.forEach((s, k) => steps.push({
+      g.forEach((s, j) => steps.push({
         ...s,
         title: `Optional (pricey): ${s.title}`,
-        why: k === g.length - 1 ? s.why + note : s.why,
+        why: j === g.length - 1 ? s.why + note : s.why,
         branch: 'optional',
       }))
       continue
@@ -966,11 +1062,10 @@ export function applyPriceAwareness(
   let verdict = analysis.verdict
   let summary = analysis.summary
   // Quality / sockets are finishing touches, not a reason to keep crafting.
-  const FINISH = new Set<StepEffect['kind']>(['quality', 'socket', 'modifier', 'none'])
-  const hasMain = steps.some((s) => (s.branch ?? 'main') === 'main' && s.currency && !FINISH.has(s.effect?.kind ?? 'none'))
+  const hasMain = steps.some((s) => (s.branch ?? 'main') === 'main' && s.currency && !FINISH_KINDS.has(s.effect?.kind ?? 'none'))
   if (!hasMain && verdict === 'craft') {
     verdict = 'sell-as-is'
-    summary = `${summary} At current prices the crafting steps cost more than the item is worth, so listing it as-is is the better move.`
+    summary = `Decent item, but at current prices every useful crafting step costs more than it is worth (about ${fmtEx(value)} ex), so don't craft it — list it as-is.`
     steps.unshift({
       title: 'Sell as-is',
       why: 'The useful crafting steps cost more than this item would gain; list it rather than spending the currency.',
@@ -978,15 +1073,27 @@ export function applyPriceAwareness(
       effect: NONE,
       branch: 'main',
     })
+  } else if (verdict === 'craft') {
+    // Keep the "Next step: ..." sentence in line with the repriced plan.
+    const before = nextMove(analysis.steps)
+    const after = nextMove(steps)
+    if (before !== after && summary.includes(before)) summary = summary.replace(before, after)
   }
 
-  // Shopping list: keep what remaining steps use; optional when only non-main steps use it.
+  // Shopping list: swap downgraded tiers, keep what remaining steps use; optional when only non-main steps use it.
   const used = new Map<string, boolean>() // currency -> needed by a main step
   for (const s of steps) {
     if (!s.currency || s.branch === 'avoid') continue
     used.set(s.currency, (used.get(s.currency) ?? false) || (s.branch ?? 'main') === 'main')
   }
-  const shoppingList: ShoppingItem[] = analysis.shoppingList
+  const merged = new Map<string, ShoppingItem>()
+  for (const b of analysis.shoppingList) {
+    const currency = swapped.get(b.currency) ?? b.currency
+    const prev = merged.get(currency)
+    if (prev) prev.count += b.count
+    else merged.set(currency, { ...b, currency })
+  }
+  const shoppingList: ShoppingItem[] = [...merged.values()]
     .filter((b) => used.has(b.currency))
     .map((b) => {
       const out: ShoppingItem = { ...b }
