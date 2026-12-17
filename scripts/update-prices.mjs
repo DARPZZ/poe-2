@@ -33,6 +33,14 @@ async function main() {
   } catch (e) {
     console.warn(`WARNING: price history not updated: ${e.message}`)
   }
+  // Currency-exchange pair rates for the arbitrage finder. Must never break the price update.
+  try {
+    const { updateExchangePairs } = await import('./exchange-pairs.mjs')
+    const pairs = await updateExchangePairs({ league: snap.league, prices: snap })
+    console.log(`exchange-pairs.json: ${pairs.pairs.length} pairs from ${pairs.source}`)
+  } catch (e) {
+    console.warn(`WARNING: exchange pairs not updated (keeping old file): ${e.message}`)
+  }
   const pick = ['divine-orb', 'chaos-orb', 'orb-of-annulment', 'fracturing-orb', 'perfect-exalted-orb']
   console.log(`Wrote ${Object.keys(snap.exalts).length} prices (${Object.keys(snap.extra ?? {}).length} named) from ${snap.source}, league "${snap.league}"`)
   console.log(`1 Divine = ${snap.divineInExalts} ex`)

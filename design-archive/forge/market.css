@@ -1,0 +1,78 @@
+/* Market page (Forge design). Colours mirror the @theme tokens in styles.css. */
+
+.mk-up { color: #5fd38a; }
+.mk-down { color: #ff6b5a; }
+.mk-flat { color: #a4a2ab; }
+
+.mk-card {
+  border: 1px solid #34313a;
+  border-radius: 2px;
+}
+
+.mk-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.mk-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #18171b;
+  font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.75rem;
+  color: #a4a2ab;
+  text-align: right;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid #34313a;
+  white-space: nowrap;
+}
+.mk-table th:first-child,
+.mk-table td:first-child { text-align: left; }
+.mk-table td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid rgb(52 49 58 / 0.6);
+  text-align: right;
+  white-space: nowrap;
+}
+.mk-table tbody tr { cursor: pointer; }
+.mk-table tbody tr:hover { background: rgb(255 194 61 / 0.05); }
+.mk-table tbody tr[data-selected='true'] { background: rgb(255 138 31 / 0.12); box-shadow: inset 3px 0 0 #ffc23d; }
+.mk-table tbody tr:focus-visible { outline: 2px solid #ffc23d; outline-offset: -2px; }
+
+.mk-scroll {
+  max-height: 34rem;
+  overflow: auto;
+}
+
+.mk-chart text {
+  font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  font-size: 11px;
+  fill: #a4a2ab;
+}
+
+.mk-seg {
+  display: inline-flex;
+  border: 1px solid #34313a;
+  border-radius: 2px;
+  overflow: hidden;
+}
+.mk-seg button {
+  font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 0.85rem;
+  padding: 0.35rem 0.8rem;
+  color: #a4a2ab;
+}
+.mk-seg button[aria-pressed='true'] { background: #ffc23d; color: #18171b; }
+.mk-seg button:not([aria-pressed='true']):hover { background: #232127; color: #ece6dc; }
+.mk-seg button:focus-visible { outline: 2px solid #ffc23d; outline-offset: -2px; }
+
+@media (max-width: 640px) {
+  .mk-hide-sm { display: none; }
+}

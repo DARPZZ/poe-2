@@ -1,0 +1,436 @@
+// Currency-exchange arbitrage: profitable trade loops (Divine -> Chaos -> Annulment -> Divine) and
+// cross-source price gaps. Pure functions over the ExchangeSnapshot contract (src/lib/exchange-types.ts).
+import { getCurrency } from '../data/currency'
+import type { ExchangePair, ExchangeSnapshot } from './exchange-types'
+import type { PriceSnapshot } from './prices'
+
+export type { ExchangePair, ExchangeSnapshot } from './exchange-types'
+
+// ---------- types ----------
+
+export interface ArbLeg {
+  from: string
+  to: string
+  /** `to` received per 1 `from` (before our per-trade fee). */
+  rate: number
+  /** Traded amount of `from` over the source's window, when known. */
+  volume?: number
+}
+
+export interface ArbLoop {
+  /** Currency ids, first === last, e.g. ['divine-orb', 'chaos-orb', 'orb-of-annulment', 'divine-orb']. */
+  path: string[]
+  legs: ArbLeg[]
+  /** Product of the leg rates (no fees). */
+  gross: number
+  /** gross * (1 - feePerTrade)^legs. */
+  net: number
+  /** net - 1, e.g. 0.04 = +4%. Always > 0 for returned loops. */
+  profitPct: number
+  /** Fee per trade used for `net` (so describeLoop can reproduce it). */
+  feePerTrade: number
+  /**
+   * Thinnest leg expressed in units of the start currency: the most start currency whose conversions
+   * fit inside every leg's reported volume. Undefined when no leg reports volume.
+   */
+  bottleneckVolume?: number
+  /**
+   * Suggested amount of the start currency to run through the loop: 10% of bottleneckVolume, since
+   * taking the whole window's volume would move the price against you.
+   */
+  startAmountHint?: number
+  /** profitPct above SUSPICIOUS_PROFIT: almost always stale or broken data. */
+  suspicious?: boolean
+}
+
+export interface FindLoopsOptions {
+  /** Longest loop in trades (default 4). Loops of 2..maxLength legs are searched. */
+  maxLength?: 3 | 4
+  /** Fraction lost per trade (default 0.005 = 0.5%). */
+  feePerTrade?: number
+  /** Skip legs whose known volume is below this. Legs without volume data are kept. */
+  minVolume?: number
+  /** Currencies loops must start/end at. Default: divine, exalted, chaos (those present in the data). */
+  start?: string[]
+  /** Max loops returned (default 50), best first. */
+  limit?: number
+  /** Also return loops with profitPct > SUSPICIOUS_PROFIT (flagged `suspicious: true`). */
+  includeSuspicious?: boolean
+  /** Outgoing legs explored per currency, most traded first (default 15). */
+  maxBranching?: number
+  /** Wall-clock budget for the search in ms (default 250). Results so far are returned when exceeded. */
+  timeBudgetMs?: number
+}
+
+export interface CrossSourceGap {
+  id: string
+  name: string
+  primaryExalts: number
+  altExalts: number
+  /** (higher - lower) / lower. */
+  gapPct: number
+  /** Which source lists it cheaper. */
+  buyAt: 'primary' | 'alt'
+}
+
+export const DEFAULT_FEE = 0.005
+export const SUSPICIOUS_PROFIT = 0.2
+export const DEFAULT_START = ['divine-orb', 'exalted-orb', 'chaos-orb']
+const PREFERRED = DEFAULT_START
+const HINT_FRACTION = 0.1
+
+// ---------- loading ----------
+
+function isSnapshot(x: unknown): x is ExchangeSnapshot {
+  if (!x || typeof x !== 'object') return false
+  const s = x as Record<string, unknown>
+  if (s.version !== 1 || typeof s.source !== 'string' || typeof s.updatedAt !== 'string') return false
+  if (!Array.isArray(s.pairs)) return false
+  if (
+    !s.pairs.every((p) => {
+      if (!p || typeof p !== 'object') return false
+      const q = p as Record<string, unknown>
+      return typeof q.from === 'string' && typeof q.to === 'string'
+    })
+  )
+    return false
+  if (s.altExalts !== undefined && (typeof s.altExalts !== 'object' || s.altExalts === null)) return false
+  return true
+}
+
+/** Fetch public/exchange-pairs.json. Never throws; undefined on any error or bad shape. */
+export async function loadExchangeSnapshot(): Promise<ExchangeSnapshot | undefined> {
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}exchange-pairs.json`, { cache: 'no-cache' })
+    if (!res.ok) return undefined
+    const data: unknown = await res.json()
+    return isSnapshot(data) ? data : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// ---------- names / formatting ----------
+
+/** Display name for a currency id; falls back to a title-cased id. */
+export function currencyName(id: string): string {
+  const known = getCurrency(id)?.name
+  if (known) return known
+  return id
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((w) => w[0].toUpperCase() + w.slice(1))
+    .join(' ')
+}
+
+function fmtAmount(n: number): string {
+  const a = Math.abs(n)
+  let s: string
+  if (a >= 100) s = n.toFixed(0)
+  else if (a >= 10) s = n.toFixed(1)
+  else if (a >= 1) s = n.toFixed(2)
+  else if (a === 0) s = '0'
+  else s = n.toPrecision(3)
+  return s.includes('.') && !s.includes('e') ? s.replace(/\.?0+$/, '') : s
+}
+
+// ---------- graph ----------
+
+const validRate = (r: unknown): r is number => typeof r === 'number' && Number.isFinite(r) && r > 0
+
+interface Graph {
+  /** Best edge per (from, to). */
+  edge: Map<string, Map<string, ArbLeg>>
+  /** Top-K outgoing edges per node (for branching). */
+  out: Map<string, ArbLeg[]>
+  /** Total known volume per node (liquidity ranking). */
+  liquidity: Map<string, number>
+}
+
+function buildGraph(pairs: ExchangePair[], minVolume: number | undefined, maxBranching: number): Graph {
+  const edge = new Map<string, Map<string, ArbLeg>>()
+  const liquidity = new Map<string, number>()
+  for (const p of pairs) {
+    if (!p || typeof p.from !== 'string' || typeof p.to !== 'string' || p.from === p.to) continue
+    if (!validRate(p.rate)) continue
+    const vol = typeof p.volume === 'number' && Number.isFinite(p.volume) && p.volume >= 0 ? p.volume : undefined
+    if (minVolume !== undefined && vol !== undefined && vol < minVolume) continue
+    if (vol !== undefined) liquidity.set(p.from, (liquidity.get(p.from) ?? 0) + vol)
+    let m = edge.get(p.from)
+    if (!m) edge.set(p.from, (m = new Map()))
+    const prev = m.get(p.to)
+    // Duplicate pairs: keep the better rate (that is the one you would trade at).
+    if (!prev || p.rate > prev.rate) {
+      const leg: ArbLeg = { from: p.from, to: p.to, rate: p.rate }
+      if (vol !== undefined) leg.volume = vol
+      m.set(p.to, leg)
+    }
+  }
+  const out = new Map<string, ArbLeg[]>()
+  for (const [from, m] of edge) {
+    const legs = [...m.values()].sort((a, b) => (b.volume ?? -1) - (a.volume ?? -1))
+    out.set(from, legs.slice(0, maxBranching))
+  }
+  return { edge, out, liquidity }
+}
+
+/**
+ * Node values (arbitrary unit) so that edge efficiency rate * v(to) / v(from) is ~1 along a BFS tree.
+ * The product of efficiencies around any cycle equals the product of its rates, so the max efficiency
+ * gives an upper bound for pruning.
+ */
+function potentials(g: Graph, starts: string[]): Map<string, number> {
+  const v = new Map<string, number>()
+  const queue: string[] = []
+  for (const s of starts) {
+    if (v.has(s)) continue
+    v.set(s, 1)
+    queue.push(s)
+    while (queue.length) {
+      const n = queue.shift()!
+      for (const leg of g.out.get(n) ?? []) {
+        if (v.has(leg.to)) continue
+        v.set(leg.to, v.get(n)! / leg.rate)
+        queue.push(leg.to)
+      }
+    }
+  }
+  return v
+}
+
+function canonicalKey(cycle: string[]): string {
+  let best = 0
+  for (let i = 1; i < cycle.length; i++) {
+    for (let k = 0; k < cycle.length; k++) {
+      const a = cycle[(i + k) % cycle.length]
+      const b = cycle[(best + k) % cycle.length]
+      if (a !== b) {
+        if (a < b) best = i
+        break
+      }
+    }
+  }
+  return [...cycle.slice(best), ...cycle.slice(0, best)].join('>')
+}
+
+// ---------- loops ----------
+
+function makeLoop(cycle: string[], g: Graph, fee: number): ArbLoop {
+  const legs: ArbLeg[] = []
+  for (let i = 0; i < cycle.length; i++) {
+    const from = cycle[i]
+    const to = cycle[(i + 1) % cycle.length]
+    legs.push({ ...g.edge.get(from)!.get(to)! })
+  }
+  const gross = legs.reduce((p, l) => p * l.rate, 1)
+  const net = gross * Math.pow(1 - fee, legs.length)
+  // Capacity of each leg in start-currency units: volume of `from` / (amount of `from` per 1 start).
+  let held = 1
+  let bottleneck: number | undefined
+  for (const l of legs) {
+    if (l.volume !== undefined) {
+      const cap = l.volume / held
+      bottleneck = bottleneck === undefined ? cap : Math.min(bottleneck, cap)
+    }
+    held *= l.rate * (1 - fee)
+  }
+  const loop: ArbLoop = {
+    path: [...cycle, cycle[0]],
+    legs,
+    gross,
+    net,
+    profitPct: net - 1,
+    feePerTrade: fee,
+  }
+  if (bottleneck !== undefined) {
+    loop.bottleneckVolume = bottleneck
+    loop.startAmountHint = bottleneck * HINT_FRACTION
+  }
+  if (loop.profitPct > SUSPICIOUS_PROFIT) loop.suspicious = true
+  return loop
+}
+
+function rotateToPreferred(cycle: string[], g: Graph): string[] {
+  const rank = (id: string): number => {
+    const p = PREFERRED.indexOf(id)
+    return p >= 0 ? p : Number.POSITIVE_INFINITY
+  }
+  let best = 0
+  for (let i = 1; i < cycle.length; i++) {
+    const a = cycle[i]
+    const b = cycle[best]
+    const ra = rank(a)
+    const rb = rank(b)
+    if (ra < rb) best = i
+    else if (ra === rb) {
+      const la = g.liquidity.get(a) ?? 0
+      const lb = g.liquidity.get(b) ?? 0
+      if (la > lb || (la === lb && a < b)) best = i
+    }
+  }
+  return [...cycle.slice(best), ...cycle.slice(0, best)]
+}
+
+/**
+ * Find trade loops that end with more of the start currency than they began with, after a per-trade fee.
+ * Bounded DFS from the start currencies (top-K outgoing legs per currency by volume, pruned by the best
+ * possible remaining rate, time-capped). Rotations of the same cycle are reported once, rotated to start
+ * at Divine, then Exalted, then Chaos, otherwise the most traded currency in the loop.
+ * Loops above +50% are flagged `suspicious` (stale data) and dropped unless `includeSuspicious`.
+ */
+export function findLoops(snap: ExchangeSnapshot | undefined, opts: FindLoopsOptions = {}): ArbLoop[] {
+  if (!snap || !Array.isArray(snap.pairs)) return []
+  const maxLength = opts.maxLength ?? 4
+  const fee = Math.min(Math.max(opts.feePerTrade ?? DEFAULT_FEE, 0), 0.99)
+  const limit = opts.limit ?? 50
+  const maxBranching = Math.max(1, opts.maxBranching ?? 15)
+  const budget = opts.timeBudgetMs ?? 250
+  const g = buildGraph(snap.pairs, opts.minVolume, maxBranching)
+
+  let starts = (opts.start ?? DEFAULT_START).filter((s) => g.edge.has(s))
+  if (!opts.start && starts.length === 0) {
+    starts = [...g.liquidity.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([id]) => id)
+  }
+  if (starts.length === 0) return []
+
+  const v = potentials(g, starts)
+  const eff = (l: ArbLeg) => (l.rate * (v.get(l.to) ?? 1)) / (v.get(l.from) ?? 1)
+  let maxEff = 0
+  for (const legs of g.out.values()) for (const l of legs) if (v.has(l.from) && v.has(l.to)) maxEff = Math.max(maxEff, eff(l))
+  // Closing legs are looked up directly (not limited to top-K), include them in the bound too.
+  for (const s of starts)
+    for (const m of g.edge.values()) {
+      const l = m.get(s)
+      if (l && v.has(l.from)) maxEff = Math.max(maxEff, eff(l))
+    }
+  if (maxEff <= 0) return []
+
+  const deadline = Date.now() + budget
+  let steps = 0
+  let timedOut = false
+  const found = new Map<string, string[]>()
+
+  for (const start of starts) {
+    if (timedOut) break
+    const path = [start]
+    const onPath = new Set(path)
+    const dfs = (node: string, partial: number) => {
+      if (timedOut) return
+      if (++steps % 1024 === 0 && Date.now() > deadline) {
+        timedOut = true
+        return
+      }
+      const depth = path.length - 1 // legs taken so far
+      // Close the loop.
+      if (depth >= 1) {
+        const close = g.edge.get(node)?.get(start)
+        if (close && partial * eff(close) * Math.pow(1 - fee, depth + 1) > 1) {
+          const key = canonicalKey(path)
+          if (!found.has(key)) found.set(key, [...path])
+        }
+      }
+      if (depth + 1 >= maxLength) return // need at least one more leg to close
+      // Bound: best case for the remaining (r >= 2) legs.
+      const r = maxLength - depth
+      const bestRest = maxEff >= 1 ? Math.pow(maxEff, r) : maxEff * maxEff
+      if (partial * bestRest * Math.pow(1 - fee, depth + 2) <= 1) return
+      for (const leg of g.out.get(node) ?? []) {
+        if (onPath.has(leg.to)) continue
+        path.push(leg.to)
+        onPath.add(leg.to)
+        dfs(leg.to, partial * eff(leg))
+        path.pop()
+        onPath.delete(leg.to)
+      }
+    }
+    dfs(start, 1)
+  }
+
+  const loops: ArbLoop[] = []
+  for (const cycle of found.values()) {
+    const loop = makeLoop(rotateToPreferred(cycle, g), g, fee)
+    if (!(loop.profitPct > 0)) continue
+    if (loop.suspicious && !opts.includeSuspicious) continue
+    loops.push(loop)
+  }
+  loops.sort((a, b) => b.profitPct - a.profitPct || a.legs.length - b.legs.length)
+  return loops.slice(0, Math.max(0, limit))
+}
+
+/**
+ * Plain-language steps for a loop, starting with `amount` (default 1) of the start currency, applying
+ * the loop's per-trade fee, e.g.
+ * ["Trade 1 Divine Orb for 21.3 Chaos Orb", ..., "You end with 1.04 Divine Orb (+4.0%)"].
+ */
+export function describeLoop(loop: ArbLoop, amount = 1): string[] {
+  const fee = loop.feePerTrade ?? 0
+  const lines: string[] = []
+  let held = amount
+  for (const l of loop.legs) {
+    const got = held * l.rate * (1 - fee)
+    lines.push(`Trade ${fmtAmount(held)} ${currencyName(l.from)} for ${fmtAmount(got)} ${currencyName(l.to)}`)
+    held = got
+  }
+  const start = loop.path[0]
+  const pct = amount > 0 ? held / amount - 1 : 0
+  const sign = pct >= 0 ? '+' : ''
+  lines.push(`You end with ${fmtAmount(held)} ${currencyName(start)} (${sign}${(pct * 100).toFixed(1)}%)`)
+  return lines
+}
+
+// ---------- cross-source gaps ----------
+
+/**
+ * Currencies whose value on the exchange itself (implied by its direct pair to Exalted Orb, or via Divine Orb;
+ * falling back to PriceSnapshot.exalts when the exchange has no such pair) differs from the snapshot's
+ * second source (snap.altExalts) by at least `minGapPct` (default 8%). `primaryExalts` is that exchange value.
+ * Only items where both values are >= `minExalts` (default 1) are considered. Sorted by gap, largest first.
+ *
+ * A gap is a HINT, not guaranteed profit: the two sources sample different windows and listings, one of
+ * them may be stale, and the cheaper "source" is not always a place you can actually buy from. Check the
+ * live exchange before trading. Returns [] when the snapshot has no altExalts.
+ */
+export function crossSourceGaps(
+  prices: PriceSnapshot,
+  snap: ExchangeSnapshot | undefined,
+  opts: { minGapPct?: number; minExalts?: number; minTurnoverExalts?: number; maxGapPct?: number } = {},
+): CrossSourceGap[] {
+  const alt = snap?.altExalts
+  if (!alt) return []
+  const minGap = opts.minGapPct ?? 0.08
+  const minExalts = opts.minExalts ?? 1
+  const rate = new Map<string, number>()
+  const turnover = new Map<string, number>() // id -> exalts' worth traded vs Exalted/Divine on the exchange
+  for (const p of snap.pairs ?? []) if (validRate(p.rate)) rate.set(`${p.from}>${p.to}`, p.rate)
+  const divEx = rate.get('divine-orb>exalted-orb')
+  for (const p of snap.pairs ?? []) {
+    if (!validRate(p.rate) || !p.volume || (p.to !== 'exalted-orb' && p.to !== 'divine-orb')) continue
+    const ex = p.to === 'exalted-orb' ? p.rate : divEx !== undefined ? p.rate * divEx : undefined
+    if (ex !== undefined) turnover.set(p.from, (turnover.get(p.from) ?? 0) + p.volume * ex)
+  }
+  // Thin markets and wild gaps are listing noise, not opportunities.
+  const minTurnover = opts.minTurnoverExalts ?? 500
+  const maxGap = opts.maxGapPct ?? 0.6
+  const exchangeExalts = (id: string): number | undefined => {
+    const direct = rate.get(`${id}>exalted-orb`)
+    if (direct !== undefined) return direct
+    const viaDiv = rate.get(`${id}>divine-orb`)
+    return viaDiv !== undefined && divEx !== undefined ? viaDiv * divEx : undefined
+  }
+  const ids = new Set([...Object.keys(alt), ...Object.keys(prices.exalts ?? {})])
+  const out: CrossSourceGap[] = []
+  for (const id of ids) {
+    if (id === 'exalted-orb') continue // the unit itself, always 1
+    if ((turnover.get(id) ?? 0) < minTurnover) continue
+    const primary = exchangeExalts(id) ?? prices.exalts?.[id]
+    const a = alt[id]
+    if (!validRate(primary) || !validRate(a)) continue
+    const lo = Math.min(primary, a)
+    const hi = Math.max(primary, a)
+    if (lo < minExalts) continue
+    const gapPct = (hi - lo) / lo
+    if (gapPct < minGap || gapPct > maxGap) continue
+    out.push({ id, name: currencyName(id), primaryExalts: primary, altExalts: a, gapPct, buyAt: primary <= a ? 'primary' : 'alt' })
+  }
+  return out.sort((x, y) => y.gapPct - x.gapPct)
+}

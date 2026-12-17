@@ -47,9 +47,9 @@ jobs:
         env:
           POE2_LEAGUE: ${{ vars.POE2_LEAGUE }}
 
-      - name: Commit prices.json and price-history.json if changed
+      - name: Commit prices.json, price-history.json and exchange-pairs.json if changed
         run: |
-          FILES="public/prices.json public/price-history.json"
+          FILES="public/prices.json public/price-history.json public/exchange-pairs.json"
           if [ -z "$(git status --porcelain -- $FILES)" ]; then
             echo "No price changes"; exit 0
           fi
@@ -58,7 +58,7 @@ jobs:
           git add -- $FILES
           git commit -m "chore: update prices [skip ci]"
           # main may have moved while this job ran (e.g. a push during the run).
-          # Rebase onto it and retry; on a prices.json / price-history.json conflict keep our fresh data
+          # Rebase onto it and retry; on a prices.json / price-history.json / exchange-pairs.json conflict keep our fresh data
           # (during a rebase, "theirs" is the commit being replayed = ours).
           for attempt in 1 2 3 4 5; do
             git pull --rebase -X theirs origin main && git push origin HEAD:main && exit 0

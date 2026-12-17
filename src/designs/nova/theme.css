@@ -1,0 +1,286 @@
+@import "tailwindcss";
+
+/*
+ * Nova design system.
+ * Ink background, slow aurora light behind frosted glass, one violet → cyan accent ramp with gold for money.
+ * Everything that moves is transform/opacity only (GPU friendly) and stops under prefers-reduced-motion.
+ */
+
+@theme {
+  --font-nova: 'Inter Tight', 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-nova-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+
+  --color-nova-bg: #07070c;
+  --color-nova-surface: #12121c;
+  --color-nova-surface-2: #1b1b29;
+  --color-nova-line: #2a2a3d;
+  --color-nova-text: #eeeef6;
+  --color-nova-muted: #9a9ab2;
+  --color-nova-accent: #8b5cf6;
+  --color-nova-accent-soft: #c4b5fd; /* violet that passes AA as small text on ink */
+  --color-nova-accent-2: #22d3ee;
+  --color-nova-gold: #f5c451;
+  --color-nova-up: #34d399;
+  --color-nova-down: #f87171;
+  --color-nova-warn: #fbbf24;
+
+  --ease-nova: cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-nova-spin: nova-spin 0.8s linear infinite;
+}
+
+@keyframes nova-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Paint the canvas behind the app (overscroll, safe areas) only while Nova is mounted. */
+html[data-design='nova'] {
+  background: var(--color-nova-bg);
+  color-scheme: dark;
+  scrollbar-color: #34344c transparent;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.nova-root {
+  position: relative;
+  isolation: isolate;
+  min-height: 100dvh;
+  background: var(--color-nova-bg);
+  color: var(--color-nova-text);
+  font-family: var(--font-nova);
+  font-feature-settings: 'ss01', 'cv11';
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+.nova-root ::selection { background: rgb(139 92 246 / 0.45); color: #fff; }
+
+.nova-root :focus-visible {
+  outline: 2px solid var(--color-nova-accent-2);
+  outline-offset: 2px;
+  border-radius: 10px;
+}
+
+.nova-mono { font-family: var(--font-nova-mono); font-feature-settings: 'zero', 'tnum'; }
+
+/* ---------- Aurora background ---------- */
+.nova-aurora {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+.nova-blob {
+  position: absolute;
+  width: 60vmax;
+  height: 60vmax;
+  border-radius: 9999px;
+  filter: blur(90px);
+  opacity: 0.32;
+  will-change: transform;
+  mix-blend-mode: screen;
+}
+.nova-blob-a {
+  top: -25vmax; left: -15vmax;
+  background: radial-gradient(circle at 40% 40%, #7c3aed, transparent 65%);
+  animation: nova-drift-a 38s ease-in-out infinite alternate;
+}
+.nova-blob-b {
+  top: -10vmax; right: -25vmax;
+  background: radial-gradient(circle at 50% 50%, #0891b2, transparent 62%);
+  opacity: 0.26;
+  animation: nova-drift-b 46s ease-in-out infinite alternate;
+}
+.nova-blob-c {
+  bottom: -35vmax; left: 15vmax;
+  background: radial-gradient(circle at 50% 50%, #b45309, transparent 60%);
+  opacity: 0.16;
+  animation: nova-drift-c 54s ease-in-out infinite alternate;
+}
+@keyframes nova-drift-a {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(14vmax, 8vmax, 0) scale(1.15); }
+  100% { transform: translate3d(6vmax, 18vmax, 0) scale(0.95); }
+}
+@keyframes nova-drift-b {
+  0% { transform: translate3d(0, 0, 0) scale(1.05); }
+  50% { transform: translate3d(-16vmax, 12vmax, 0) scale(0.9); }
+  100% { transform: translate3d(-6vmax, -4vmax, 0) scale(1.1); }
+}
+@keyframes nova-drift-c {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(-18vmax, -10vmax, 0) scale(1.2); }
+}
+/* Faint dot grid that fades out toward the edges, plus film grain to kill gradient banding. */
+.nova-grid {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgb(255 255 255 / 0.07) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: radial-gradient(ellipse 70% 55% at 50% 0%, #000 20%, transparent 75%);
+}
+.nova-grain {
+  position: absolute;
+  inset: -50%;
+  opacity: 0.05;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+.nova-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 120% 80% at 50% 0%, transparent 40%, rgb(7 7 12 / 0.85) 100%);
+}
+
+/* ---------- Glass ---------- */
+.nova-glass {
+  background:
+    linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.012)),
+    rgb(18 18 28 / 0.62);
+  border: 1px solid rgb(255 255 255 / 0.075);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.07),
+    0 1px 2px rgb(0 0 0 / 0.4),
+    0 24px 60px -32px rgb(0 0 0 / 0.9);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+}
+.nova-glass-strong {
+  background: rgb(12 12 20 / 0.78);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+}
+
+/* Card spotlight: a soft light and a brighter border segment that follow the pointer (--mx / --my set in JS). */
+.nova-card {
+  position: relative;
+  isolation: isolate;
+  --mx: 50%;
+  --my: 0%;
+}
+.nova-card::before,
+.nova-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 300ms var(--ease-nova);
+}
+.nova-card::before {
+  z-index: -1;
+  background: radial-gradient(420px circle at var(--mx) var(--my), rgb(139 92 246 / 0.12), transparent 60%);
+}
+.nova-card::after {
+  inset: -1px;
+  padding: 1px;
+  background: radial-gradient(260px circle at var(--mx) var(--my), rgb(34 211 238 / 0.55), rgb(139 92 246 / 0.35) 40%, transparent 70%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+.nova-card:hover::before,
+.nova-card:hover::after,
+.nova-card:focus-within::after { opacity: 1; }
+
+/* `glow` cards: a slowly rotating conic border + violet halo. */
+@property --nova-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+.nova-card-glow {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.08),
+    0 0 0 1px rgb(139 92 246 / 0.18),
+    0 20px 70px -24px rgb(139 92 246 / 0.45);
+}
+.nova-card-glow > .nova-ring {
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: conic-gradient(from var(--nova-angle), transparent 0deg, #8b5cf6 70deg, #22d3ee 140deg, transparent 220deg, transparent 360deg);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0.7;
+  animation: nova-rotate 7s linear infinite;
+}
+@keyframes nova-rotate { to { --nova-angle: 360deg; } }
+
+/* ---------- Buttons ---------- */
+.nova-btn-primary {
+  position: relative;
+  overflow: hidden;
+  color: #fff;
+  /* Every stop keeps >= 4.5:1 against white text. */
+  background: linear-gradient(135deg, #7c3aed 0%, #5b4cf0 55%, #0e7490 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    0 8px 24px -10px rgb(124 58 237 / 0.7);
+}
+.nova-btn-primary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 30%, rgb(255 255 255 / 0.22) 50%, transparent 70%);
+  transform: translateX(-120%);
+  transition: transform 700ms var(--ease-nova);
+}
+.nova-btn-primary:hover:not(:disabled)::after { transform: translateX(120%); }
+
+/* ---------- Skeleton shimmer ---------- */
+.nova-shimmer {
+  position: relative;
+  overflow: hidden;
+  background: rgb(27 27 41 / 0.8);
+}
+.nova-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.06) 40%, rgb(196 181 253 / 0.08) 50%, rgb(255 255 255 / 0.06) 60%, transparent);
+  animation: nova-shimmer 1.6s ease-in-out infinite;
+}
+@keyframes nova-shimmer { to { transform: translateX(100%); } }
+
+/* Gradient text */
+.nova-gradient-text {
+  background: linear-gradient(100deg, #f5f3ff 0%, #c4b5fd 45%, #67e8f9 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.nova-gradient-text-gold {
+  background: linear-gradient(100deg, #fff7da 0%, #f5c451 50%, #f59e0b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Scrollbars inside Nova */
+.nova-root ::-webkit-scrollbar { width: 10px; height: 10px; }
+.nova-root ::-webkit-scrollbar-thumb { background: #2b2b40; border-radius: 9999px; border: 2px solid transparent; background-clip: padding-box; }
+.nova-root ::-webkit-scrollbar-thumb:hover { background: #3a3a55; background-clip: padding-box; }
+.nova-root ::-webkit-scrollbar-track { background: transparent; }
+
+/* Bottom nav needs room for the iOS home indicator. */
+.nova-safe-bottom { padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .nova-blob,
+  .nova-card-glow > .nova-ring,
+  .nova-shimmer::after { animation: none; }
+  .nova-btn-primary::after { transition: none; }
+  .nova-card::before,
+  .nova-card::after { transition: none; }
+  .nova-root .animate-ping,
+  .nova-root .animate-pulse,
+  .nova-root .animate-nova-spin { animation: none; }
+}
