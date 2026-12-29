@@ -3,8 +3,9 @@ import { formatPct, type CurrencyTrend, type MarketUnit } from '../../../lib/mar
 import { CurrencyIcon } from '../CurrencyIcon'
 import { Change, Num, Tag } from '../ui'
 import { cx } from '../styles'
-import { BLOCK_SHORT, FIRM_DAYS, ago, blockOfHour, fmtNum, patternSentence, trimNum, unitShort } from './helpers'
+import { BLOCK_SHORT, FIRM_DAYS, ago, blockOfHour, fmtNum, patternSentence, planAmount, trimNum, unitShort } from './helpers'
 import { PriceChart } from './PriceChart'
+import { PlanDetails } from './Plans'
 
 export function DetailBody({ t, unit, now, headingId }: { t: CurrencyTrend; unit: MarketUnit; now: Date; headingId: string }) {
   const symbol = unitShort(unit)
@@ -24,7 +25,7 @@ export function DetailBody({ t, unit, now, headingId }: { t: CurrencyTrend; unit
 
         <div className="mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1">
           <span className="text-[28px] font-semibold leading-none tracking-tight text-t-text">
-            <Num key={`${t.id}-${unit}`} value={t.current} format={fmtNum} />
+            <Num key={`${t.id}-${unit}`} value={t.current} format={t.flip.plan ? planAmount : fmtNum} />
             <span className="ml-1.5 text-base font-normal text-t-muted">{symbol}</span>
           </span>
           <span className="text-[13px] text-t-muted">24h <Change value={t.change24h} /></span>
@@ -40,6 +41,7 @@ export function DetailBody({ t, unit, now, headingId }: { t: CurrencyTrend; unit
         )}
       </div>
 
+      {t.flip.plan && <PlanDetails t={t} plan={t.flip.plan} now={now} />}
       <PriceChart key={`${t.id}-${unit}`} t={t} unit={unit} />
 
       <dl className="grid grid-cols-2 gap-3 border-y border-t-rule-soft py-4 sm:grid-cols-4">
@@ -115,8 +117,8 @@ function TimeOfDay({ t, now }: { t: CurrencyTrend; now: Date }) {
               {b.samples ? formatPct(b.avgDeviation) : '—'}
             </span>
             <span className="text-right">
-              {isBuy && <Tag tone="up">Buy</Tag>}
-              {isSell && <Tag tone="down">Sell</Tag>}
+              {isBuy && <Tag tone="up">{t.flip.worthIt ? 'Buy' : 'Low'}</Tag>}
+              {isSell && <Tag tone="down">{t.flip.worthIt ? 'Sell' : 'High'}</Tag>}
             </span>
           </li>
         )

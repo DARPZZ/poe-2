@@ -14,7 +14,7 @@ const TABS = [
   { route: 'appraise', href: '#/', label: 'Appraise', fkey: 'F1', key: '1', icon: ScanSearch,
     title: 'Item Appraisal', description: 'Check an item’s value, inspect its modifiers, and plan your next craft.' },
   { route: 'market', href: '#/market', label: 'Market', fkey: 'F2', key: '2', icon: ChartNoAxesCombined,
-    title: 'Currency Market', description: 'Track currency prices, watch your favorites, and spot market trends.' },
+    title: 'Currency Market', description: 'Track prices and use the flip planner to compare when to buy and sell.' },
   { route: 'arbitrage', href: '#/arbitrage', label: 'Arbitrage', fkey: 'F3', key: '3', icon: ArrowLeftRight,
     title: 'Currency Arbitrage', description: 'Compare profitable routes and check each trade against in-game offers.' },
 ]

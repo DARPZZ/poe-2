@@ -1,5 +1,5 @@
 // Pure helpers for the Terminal Market page (formatting, update schedule, flip wording).
-import { FLIP_FEE, formatPct, hourLabel, type CurrencyTrend, type MarketUnit, type TimeBlockKey } from '../../../lib/market'
+import { FLIP_FEE, formatPct, hourLabel, topFlips, type CurrencyTrend, type FlipPlan, type MarketUnit, type TimeBlockKey } from '../../../lib/market'
 
 export const HOUR = 3_600_000
 export const DAY = 24 * HOUR
@@ -92,12 +92,35 @@ export function blockOfHour(h: number): TimeBlockKey {
   return (['night', 'morning', 'afternoon', 'evening'] as const)[Math.min(3, Math.floor(h / 6))]
 }
 
-/** Milliseconds from `now` until the next local `hour`:00. */
-export function untilHour(now: Date, hour: number): number {
-  const t = new Date(now)
-  t.setHours(hour, 0, 0, 0)
-  if (t.getTime() <= now.getTime()) t.setDate(t.getDate() + 1)
-  return t.getTime() - now.getTime()
+export type FlipSort = 'net' | 'next' | 'cost'
+
+// Keep fractional profits visible when working in divines.
+export const planAmount = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 }).format
+
+export function sortedPlans(trends: CurrencyTrend[], sort: FlipSort, hour: number) {
+  const plans = topFlips(trends, trends.length)
+  // Stable sort preserves descending net return within each hour or price.
+  if (sort === 'next') {
+    const wait = (t: CurrencyTrend) => (t.flip.plan!.buyHour + 24 - hour) % 24
+    plans.sort((a, b) => wait(a) - wait(b))
+  } else if (sort === 'cost') {
+    plans.sort((a, b) => a.flip.plan!.buyLimit - b.flip.plan!.buyLimit)
+  }
+  return plans
+}
+
+/** The current hour stays open until the clock rolls over. Sell after that purchase. */
+export function nextHours({ buyHour, sellHour }: FlipPlan, now: Date, stale: boolean) {
+  const buyDay = Number(buyHour < now.getHours())
+  const sellDay = buyDay + Number(sellHour < buyHour)
+  const label = (day: number, hour: number) => {
+    const date = new Date(now)
+    date.setDate(now.getDate() + day)
+    const when = day === 0 ? 'Today' : day === 1 ? 'Tomorrow' : date.toLocaleDateString(undefined, { weekday: 'short' })
+    return `${when} ${hourLabel(hour)}`
+  }
+  const active = !stale && buyHour === now.getHours()
+  return { buy: active ? `${hourLabel(buyHour)} · now` : label(buyDay, buyHour), sell: label(sellDay, sellHour), active }
 }
 
 export function flipAdvice(t: CurrencyTrend): string | undefined {

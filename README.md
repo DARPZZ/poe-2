@@ -19,9 +19,16 @@ Omit `-Run` for a build without launching. The script selects MSVC even if rustu
 - Drop an image, choose **Open image** or click **Paste** for a screenshot. Recognition uses local Windows OCR. Install English OCR under Windows language options for best results. Check the source text before reappraising.
 - Review modifier tiers, listing estimates, crafting projections and shopping costs. The trade button opens a search in your browser and sends the selected search filters to the official trade site. A listing estimate is a guide, not a confirmed sale.
 - **F2 Market**. Filter with /, add favorites to the watchlist, and inspect prices, trends and time-of-day patterns in local time.
+- **Market → Flip planner**. Sort by **Net %**, **Next buy** or **Lowest cost**. Each row gives the last quote, buy limit, later sell target and estimated net gain per item in exalts or divines. Select an item to see up to five recent outcomes, including losses. The schedule uses your local clock and dates overnight sales on the following day. The default web design has the same planner.
 - **F3 Arbitrage**. Adjust starting currency, number of trades, fees and liquidity. Inspect each leg and check current exchange rates in game before trading. The app does not execute trades.
 
 The app loads saved data or bundled snapshots immediately. It checks poe.ninja and poe2scout in the background when quotes are six hours old. **Refresh now** starts a manual update. Disable auto-refresh to prevent scheduled requests. A failed price fetch keeps existing data and schedules a retry after 30 minutes. Hourly history can take several minutes to update. Set the environment variable `POE2_LEAGUE` before launch to specify the league for the next refresh.
+
+### Reading a flip plan
+
+The planner covers items with recorded market history, including currencies, essences and runes. It compares four six-hour blocks after removing the daily price trend, then picks a cheaper hour and a more expensive hour within those blocks. Each historical purchase quote is paired with the next scheduled sale hour. Missing pairs are skipped. A plan needs at least three days of data, three complete pairs, and a gain after costs on at least 70% of pairs. These counts describe the same history used to choose the hours.
+
+The buy limit adjusts the latest 24-hour median by the typical discount in the buy block. The sell target uses the smaller of the typical block gain and the median gain between the paired hours. Estimated net profit subtracts the buy price and a 2% allowance on that price from the sell target. Quotes can be hours old. Check the actual spread, volume and gold cost in game before trading. Neither target is guaranteed to fill.
 
 ## Development
 

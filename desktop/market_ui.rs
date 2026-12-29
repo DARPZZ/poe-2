@@ -20,7 +20,17 @@ pub struct MarketUi {
     ascending: bool,
     all_history: bool,
     weekly_movers: bool,
+    planner: bool,
+    flip_sort: FlipSort,
     reveal: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum FlipSort {
+    #[default]
+    Return,
+    Next,
+    Cost,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -72,12 +82,46 @@ fn number(price: Option<f64>) -> String {
 }
 
 fn price(t: &CurrencyTrend) -> String {
-    let suffix = if t.unit == MarketUnit::Divine {
+    let quote = match (t.current, &t.flip.plan) {
+        (Some(value), Some(_)) => amount(value),
+        _ => number(t.current),
+    };
+    format!("{quote} {}", unit_label(t.unit))
+}
+
+fn unit_label(unit: MarketUnit) -> &'static str {
+    if unit == MarketUnit::Divine {
         "div"
     } else {
         "ex"
+    }
+}
+
+// Keep small divine amounts readable, including the profit on a single item.
+fn amount(value: f64) -> String {
+    let digits = (3. - value.log10().floor()).clamp(0., 10.) as usize;
+    format!("{value:.digits$}")
+}
+
+fn next_hours(plan: &FlipPlan, now: &chrono::DateTime<Local>, stale: bool) -> (String, String) {
+    let buy_day = i64::from(plan.buy_hour < now.hour() as usize);
+    let sell_day = buy_day + i64::from(plan.sell_hour < plan.buy_hour);
+    let label = |offset, hour| {
+        let day = match offset {
+            0 => "Today".into(),
+            1 => "Tomorrow".into(),
+            _ => (now.date_naive() + Duration::days(offset))
+                .format("%a")
+                .to_string(),
+        };
+        format!("{day} {}", hour_label(hour))
     };
-    format!("{} {suffix}", number(t.current))
+    let buy = if !stale && plan.buy_hour == now.hour() as usize {
+        format!("{} · now", hour_label(plan.buy_hour))
+    } else {
+        label(buy_day, plan.buy_hour)
+    };
+    (buy, label(sell_day, plan.sell_hour))
 }
 
 fn direction(v: Option<f64>) -> Color32 {
@@ -136,13 +180,51 @@ impl MarketUi {
                 }
             }
             ui.separator();
-            ui.label(format!(
-                "{} reliable flips / {} tracked",
-                self.trends.iter().filter(|t| t.flip.worth_it).count(),
-                self.trends.len()
-            ));
             if let Some(league) = history.league.as_ref().or(prices.league.as_ref()) {
                 ui.weak(league);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let count = self.trends.iter().filter(|t| t.flip.worth_it).count();
+            if ui
+                .selectable_value(&mut self.planner, false, "Prices")
+                .changed()
+            {
+                if self.selected.is_empty() {
+                    if let Some(first) = self.trends.first() {
+                        self.selected = first.id.clone();
+                    }
+                }
+                self.reveal = true;
+            }
+            if ui
+                .selectable_value(&mut self.planner, true, format!("Flip planner ({count})"))
+                .changed()
+            {
+                self.selected.clear();
+                self.reveal = true;
+            }
+            if self.planner {
+                ui.separator();
+                ui.weak("Sort by");
+                for (sort, label) in [
+                    (FlipSort::Return, "Net %"),
+                    (FlipSort::Next, "Next buy"),
+                    (FlipSort::Cost, "Lowest cost"),
+                ] {
+                    if ui
+                        .selectable_value(&mut self.flip_sort, sort, label)
+                        .changed()
+                    {
+                        self.selected.clear();
+                        self.reveal = true;
+                    }
+                }
+                ui.weak(format!(
+                    "Local time · {} per item · {:.0}% estimated spread",
+                    unit_label(self.unit),
+                    FLIP_FEE * 100.
+                ));
             }
         });
         ui.separator();
@@ -157,7 +239,7 @@ impl MarketUi {
             );
         }
         let w = ui.available_width();
-        if w >= 850. {
+        if w >= (if self.planner { 960. } else { 850. }) {
             egui::SidePanel::right("market-detail")
                 .exact_width((w * 0.39).clamp(380., 520.))
                 .resizable(false)
@@ -180,6 +262,7 @@ impl MarketUi {
     }
 
     fn table(&mut self, ui: &mut Ui) {
+        let now = Local::now();
         let id = egui::Id::new("market-watchlist");
         let mut watch: BTreeSet<String> = ui.data_mut(|d| d.get_persisted(id)).unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
@@ -204,11 +287,22 @@ impl MarketUi {
             .trends
             .iter()
             .filter(|t| {
-                (!self.watch_only || watch.contains(&t.id))
+                (!self.planner || t.flip.plan.is_some())
+                    && (!self.watch_only || watch.contains(&t.id))
                     && (q.is_empty() || t.id.contains(&q) || t.name.to_lowercase().contains(&q))
             })
             .collect();
         rows.sort_by(|a, b| {
+            if self.planner {
+                let (a, b) = (a.flip.plan.as_ref().unwrap(), b.flip.plan.as_ref().unwrap());
+                let wait = |p: &FlipPlan| (p.buy_hour + 24 - now.hour() as usize) % 24;
+                let by_return = b.net_return.total_cmp(&a.net_return);
+                return match self.flip_sort {
+                    FlipSort::Return => by_return,
+                    FlipSort::Next => wait(a).cmp(&wait(b)).then(by_return),
+                    FlipSort::Cost => a.buy_limit.total_cmp(&b.buy_limit).then(by_return),
+                };
+            }
             let order = if self.order == Column::Name {
                 a.name.cmp(&b.name)
             } else {
@@ -223,6 +317,14 @@ impl MarketUi {
                 order.reverse()
             }
         });
+        if self.planner && !rows.iter().any(|t| t.id == self.selected) {
+            if let Some(first) = rows.first() {
+                self.selected = first.id.clone();
+                self.reveal = true;
+            } else {
+                self.selected.clear();
+            }
+        }
         let delta = ui.input(|i| {
             [
                 (Key::ArrowDown, 1),
@@ -245,8 +347,8 @@ impl MarketUi {
         }
         // The header and body share the same column boundaries, even when scrolling.
         let width = (ui.available_width() - 15.).max(250.);
-        let spark = width >= 540.;
-        let trend = width >= 635.;
+        let spark = !self.planner && width >= 540.;
+        let trend = !self.planner && width >= 635.;
         let mut cols = vec![(Column::Price, 82.)];
         if width >= 435. {
             cols.push((Column::Last, 60.));
@@ -263,7 +365,33 @@ impl MarketUi {
         }
         let name_end = x;
         let (head, _) = ui.allocate_exact_size(vec2(width, 25.), Sense::hover());
-        for (column, right) in std::iter::once((Column::Name, name_end)).chain(cols.iter().copied())
+        if self.planner {
+            let p = ui.painter();
+            let font = FontId::monospace(11.);
+            p.text(
+                head.left_center() + vec2(4., 0.),
+                Align2::LEFT_CENTER,
+                format!("ITEM  {}", rows.len()),
+                font.clone(),
+                MUTED,
+            );
+            for (offset, title) in [
+                (192., "BUY LIMIT"),
+                (82., "SELL TARGET"),
+                (0., "NET / ITEM"),
+            ] {
+                p.text(
+                    head.right_center() - vec2(offset, 0.),
+                    Align2::RIGHT_CENTER,
+                    title,
+                    font.clone(),
+                    MUTED,
+                );
+            }
+        }
+        for (column, right) in std::iter::once((Column::Name, name_end))
+            .chain(cols.iter().copied())
+            .filter(|_| !self.planner)
         {
             let active = column == self.order;
             let symbol = if !active {
@@ -325,16 +453,21 @@ impl MarketUi {
         }
         ui.separator();
         if rows.is_empty() {
-            ui.weak("No matches. Click + beside a currency to add it to your watchlist.");
+            ui.weak(if self.planner && !self.trends.iter().any(|t| t.flip.worth_it) {
+                "No qualifying flips. At least 3 paired days and a 70% win rate after costs are required."
+            } else {
+                "No matches. Try clearing the filter or switching off Watchlist."
+            });
         }
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             ScrollArea::vertical()
-                .id_salt("currencies")
+                .id_salt(("currencies", self.planner))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for t in rows {
-                        let (r, _) = ui.allocate_exact_size(vec2(width, 26.), Sense::hover());
+                        let height = if self.planner { 48. } else { 26. };
+                        let (r, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
                         let selected = self.selected == t.id;
                         if selected && self.reveal {
                             ui.scroll_to_rect(r, None);
@@ -342,7 +475,7 @@ impl MarketUi {
                         if !ui.is_rect_visible(r) {
                             continue;
                         }
-                        let pin = Rect::from_min_size(r.min, vec2(24., 26.));
+                        let pin = Rect::from_min_size(r.min, vec2(24., height));
                         let pinned = watch.contains(&t.id);
                         let toggle = ui
                             .interact(pin, ui.id().with(("watch", &t.id)), Sense::click())
@@ -391,6 +524,12 @@ impl MarketUi {
                             },
                         );
                         let tint = if t.tradeable { TEXT } else { MUTED };
+                        if self.planner {
+                            let plan = t.flip.plan.as_ref().unwrap();
+                            flip_row(ui, body, t, plan, selected, &now);
+                            resp.on_hover_text(format!("{} · {}\n{} of {} past pairs cleared the spread. Click for price history.", t.name, price(t), plan.wins, plan.pairs.len()));
+                            continue;
+                        }
                         let name_rect = Rect::from_min_max(
                             body.min,
                             pos2(r.left() + name_end - 4., r.bottom()),
@@ -455,6 +594,7 @@ impl MarketUi {
 
     fn details(&mut self, ui: &mut Ui) {
         let Some(t) = self.trends.iter().find(|t| t.id == self.selected) else {
+            ui.weak("Select an item to inspect its price history.");
             return;
         };
         let start = ui.cursor().min;
@@ -479,6 +619,9 @@ impl MarketUi {
         });
         if let Some(reason) = t.untradeable_reason {
             ui.colored_label(ACCENT, reason);
+        }
+        if let Some(plan) = &t.flip.plan {
+            flip_details(ui, t, plan);
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -544,9 +687,9 @@ impl MarketUi {
             let (role, tint) = if buy && sell {
                 ("", MUTED)
             } else if buy {
-                ("BUY", UP)
+                (if f.worth_it { "BUY" } else { "LOW" }, UP)
             } else if sell {
-                ("SELL", DOWN)
+                (if f.worth_it { "SELL" } else { "HIGH" }, DOWN)
             } else {
                 ("", MUTED)
             };
@@ -596,72 +739,7 @@ impl MarketUi {
         }
 
         ui.separator();
-        heading(ui, "BEST FLIPS");
-        ui.weak(format!(
-            "Local time · margins before the estimated {:.0}% spread",
-            FLIP_FEE * 100.
-        ));
-        let mut flips = top_flips(&self.trends, 6);
-        if flips.is_empty() {
-            flips = self
-                .trends
-                .iter()
-                .filter(|t| {
-                    t.tradeable
-                        && t.flip.buy_hour.is_some()
-                        && t.flip.expected_margin_pct > FLIP_FEE
-                        && t.flip.expected_margin_pct <= 0.3
-                })
-                .collect();
-            flips.sort_by(|a, b| {
-                b.flip
-                    .expected_margin_pct
-                    .total_cmp(&a.flip.expected_margin_pct)
-            });
-            flips.truncate(3);
-            ui.colored_label(
-                ACCENT,
-                if flips.is_empty() {
-                    "No reliable flips yet."
-                } else {
-                    "Tentative signals · check future samples."
-                },
-            );
-        }
         let mut picked = None;
-        for row in flips {
-            let f = &row.flip;
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(row.id == self.selected, &row.name)
-                    .clicked()
-                {
-                    picked = Some(row.id.clone());
-                }
-                ui.colored_label(ACCENT, format_pct(Some(f.expected_margin_pct)));
-                ui.weak(price(row));
-            });
-            ui.horizontal_wrapped(|ui| {
-                if let Some(h) = f.buy_hour {
-                    ui.colored_label(UP, format!("BUY {}", hour_label(h)));
-                }
-                if let Some(h) = f.sell_hour {
-                    ui.colored_label(DOWN, format!("SELL {}", hour_label(h)));
-                }
-                ui.weak(format!("{} confidence", f.confidence));
-                if let Some(c) = f.consistency {
-                    ui.weak(format!("{:.0}% of {} days", c * 100., f.paired_days));
-                }
-                if f.buy_block == Some(row.time_blocks[hour / 6].key) {
-                    ui.colored_label(UP, "Buy window now");
-                } else if let Some(h) = f.buy_hour {
-                    let minutes =
-                        (h * 60 + 1440 - hour * 60 - Local::now().minute() as usize) % 1440;
-                    ui.weak(format!("Buy in {}h {}m", minutes / 60, minutes % 60));
-                }
-            });
-            ui.separator();
-        }
         ui.horizontal(|ui| {
             heading(ui, "BIGGEST MOVERS");
             ui.selectable_value(&mut self.weekly_movers, false, "24H");
@@ -697,6 +775,7 @@ impl MarketUi {
             });
         }
         if let Some(id) = picked {
+            self.planner = false;
             self.selected = id;
             self.filter.clear();
             self.watch_only = false;
@@ -707,6 +786,144 @@ impl MarketUi {
             );
         }
     }
+}
+
+fn flip_row(
+    ui: &Ui,
+    r: Rect,
+    t: &CurrencyTrend,
+    plan: &FlipPlan,
+    selected: bool,
+    now: &chrono::DateTime<Local>,
+) {
+    let p = ui.painter();
+    let left = p.with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(295., 0.)));
+    let font = FontId::monospace(11.);
+    let top = vec2(0., -9.);
+    let bottom = vec2(0., 9.);
+    left.text(
+        r.left_center() + top,
+        Align2::LEFT_CENTER,
+        &t.name,
+        FontId::proportional(14.),
+        if selected { ACCENT } else { TEXT },
+    );
+    let age = t.age_hours.unwrap_or_default();
+    let status = if age > 7. {
+        "Stale"
+    } else if t.current.is_some_and(|v| v <= plan.buy_limit) {
+        "Within limit"
+    } else {
+        "Above limit"
+    };
+    left.text(
+        r.left_center() + bottom,
+        Align2::LEFT_CENTER,
+        format!(
+            "Last {} · {status} · {}/{} wins",
+            amount(t.current.unwrap()),
+            plan.wins,
+            plan.pairs.len()
+        ),
+        FontId::proportional(12.),
+        if age > 7. { ACCENT } else { MUTED },
+    );
+    let (buy, sell) = next_hours(plan, now, age > 7.);
+    for (offset, number, label, tint) in [
+        (192., amount(plan.buy_limit), buy, TEXT),
+        (82., amount(plan.sell_target), sell, TEXT),
+        (
+            0.,
+            format!("+{}", amount(plan.net_profit)),
+            format!("{:+.1}%", plan.net_return * 100.),
+            UP,
+        ),
+    ] {
+        let anchor = r.right_center() - vec2(offset, 0.);
+        p.text(
+            anchor + top,
+            Align2::RIGHT_CENTER,
+            number,
+            FontId::monospace(13.),
+            tint,
+        );
+        p.text(
+            anchor + bottom,
+            Align2::RIGHT_CENTER,
+            label,
+            font.clone(),
+            if tint == UP { UP } else { MUTED },
+        );
+    }
+    p.hline(r.x_range(), r.bottom(), (1., RULE));
+}
+
+fn flip_details(ui: &mut Ui, t: &CurrencyTrend, plan: &FlipPlan) {
+    let unit = unit_label(t.unit);
+    let age = t.age_hours.unwrap_or_default();
+    let (buy, sell) = next_hours(plan, &Local::now(), age > 7.);
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        heading(ui, "FLIP PLAN");
+        ui.colored_label(
+            UP,
+            format!(
+                "+{} {unit} per item  ({:+.1}%)",
+                amount(plan.net_profit),
+                plan.net_return * 100.
+            ),
+        );
+    });
+    egui::Grid::new("flip-plan").num_columns(3).show(ui, |ui| {
+        for (role, time, value) in [
+            ("Buy at most", buy, plan.buy_limit),
+            ("Sell target", sell, plan.sell_target),
+        ] {
+            ui.label(role);
+            ui.monospace(time);
+            ui.colored_label(ACCENT, format!("{} {unit}", amount(value)));
+            ui.end_row();
+        }
+    });
+    if age > 7. {
+        ui.colored_label(
+            ACCENT,
+            "Stale history. Refresh prices before using these targets.",
+        );
+    } else if t.current.is_some_and(|price| price > plan.buy_limit) {
+        ui.weak("Last quote above the buy limit. Wait for a lower offer.");
+    } else {
+        ui.weak("Last quote at or below the buy limit. Check the in-game offers.");
+    }
+    ui.weak(format!(
+        "Local time · {} of {} pairs beat the {:.0}% spread · {} confidence",
+        plan.wins,
+        plan.pairs.len(),
+        FLIP_FEE * 100.,
+        t.flip.confidence
+    ));
+    egui::CollapsingHeader::new("Recent outcomes and calculation")
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::Grid::new("flip-pairs").num_columns(4).show(ui, |ui| {
+                ui.weak("Bought");
+                ui.weak(hour_label(plan.buy_hour));
+                ui.weak(format!("{}{}", hour_label(plan.sell_hour), if plan.buy_hour > plan.sell_hour { " +1d" } else { "" }));
+                ui.weak("Net");
+                ui.end_row();
+                for pair in plan.pairs.iter().rev().take(5) {
+                    ui.label(pair.day.format("%d %b").to_string());
+                    ui.monospace(amount(pair.buy));
+                    ui.monospace(amount(pair.sell));
+                    change(ui, Some(pair.net_return));
+                    ui.end_row();
+                }
+            });
+            ui.weak("The buy limit adjusts the 24h median for the cheaper time block. The sell target uses the smaller of the typical block gain and the median move between those hours.");
+        });
+    ui.weak(
+        "Estimates use past quotes and assume both trades fill. Check prices and volume in game.",
+    );
 }
 
 fn week(t: &CurrencyTrend) -> &[SeriesPoint] {
@@ -864,6 +1081,52 @@ fn plot(ui: &Ui, r: Rect, series: &[SeriesPoint], detail: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn planner_renders_both_layouts_and_schedules_the_next_sale() {
+        let ctx = egui::Context::default();
+        let mut screen = MarketUi {
+            planner: true,
+            ..Default::default()
+        };
+        let start = Local.with_ymd_and_hms(2026, 12, 1, 3, 0, 0).unwrap();
+        let history = PriceHistory {
+            version: 1,
+            ids: vec!["chaos-orb".into()],
+            points: (0..40)
+                .map(|i| PricePoint {
+                    t: (start + Duration::hours(i * 6)).to_rfc3339(),
+                    d: 400.,
+                    v: vec![Some([105., 100., 100., 95.][(i % 4) as usize])],
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for width in [1280., 900., 780.] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.))),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| screen.show(ui, &history, &Default::default(), 1));
+            });
+            assert!(!output.shapes.is_empty());
+            assert_eq!(screen.selected, "chaos-orb");
+        }
+        let plan = screen.trends[0].flip.plan.as_ref().unwrap();
+        let buy_time = start + Duration::hours(18) + Duration::minutes(55);
+        assert_eq!(
+            next_hours(plan, &buy_time, false),
+            ("21:00 · now".into(), "Tomorrow 03:00".into())
+        );
+        assert_eq!(next_hours(plan, &buy_time, true).0, "Today 21:00");
+        assert_eq!(
+            next_hours(plan, &(buy_time + Duration::minutes(5)), false),
+            ("Tomorrow 21:00".into(), "Thu 03:00".into())
+        );
+    }
 
     #[test]
     fn market_renders_both_layouts_and_recalculates_on_unit_change() {

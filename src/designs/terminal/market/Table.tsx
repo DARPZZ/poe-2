@@ -6,13 +6,16 @@ import { CurrencyIcon } from '../CurrencyIcon'
 import type { CurrencyTrend, MarketUnit } from '../../../lib/market'
 import { Change, Num, Panel, Spark, Toggle } from '../ui'
 import { cx, useMediaQuery } from '../styles'
-import { fmtNum, trimNum, unitShort, recentValues } from './helpers'
+import { fmtNum, trimNum, unitShort, recentValues, type FlipSort } from './helpers'
+import { PlanHeader, PlanRow } from './Plans'
 import type { useWatchlist } from './useWatchlist'
 
 type SortKey = 'name' | 'price' | 'last' | '24h' | '7d'
 
 export function CurrencyTable({
   trends,
+  visible,
+  planner,
   unit,
   onUnit,
   watchlist,
@@ -24,6 +27,8 @@ export function CurrencyTable({
   inlineDetail,
 }: {
   trends: CurrencyTrend[]
+  visible: CurrencyTrend[]
+  planner?: { now: Date; order: FlipSort }
   unit: MarketUnit
   onUnit: (unit: MarketUnit) => void
   watchlist: ReturnType<typeof useWatchlist>
@@ -45,20 +50,18 @@ export function CurrencyTable({
   const body = useRef<HTMLTableSectionElement>(null)
 
   const rows = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    if (planner) return visible
     const val = (t: CurrencyTrend): number | string | undefined =>
       sort.key === 'name' ? t.name : sort.key === 'price' ? t.current : sort.key === 'last' ? t.changeLast?.change : sort.key === '24h' ? t.change24h : t.change7d
-    return trends
-      .filter((t) => (!only || ids.has(t.id)) && (!q || t.name.toLowerCase().includes(q) || t.id.includes(q)))
-      .sort((a, b) => {
-        const x = val(a)
-        const y = val(b)
-        if (x === undefined) return y === undefined ? 0 : 1
-        if (y === undefined) return -1
-        const c = typeof x === 'string' ? x.localeCompare(String(y)) : x - (y as number)
-        return sort.desc ? -c : c
-      })
-  }, [trends, query, sort, only, ids])
+    return [...visible].sort((a, b) => {
+      const x = val(a)
+      const y = val(b)
+      if (x === undefined) return y === undefined ? 0 : 1
+      if (y === undefined) return -1
+      const c = typeof x === 'string' ? x.localeCompare(String(y)) : x - (y as number)
+      return sort.desc ? -c : c
+    })
+  }, [visible, sort, planner])
 
   // "/" focuses the search box (unless typing somewhere already).
   useEffect(() => {
@@ -125,7 +128,7 @@ export function CurrencyTable({
   const showLast = useMediaQuery('(min-width: 48rem)')
   const showWeek = useMediaQuery('(min-width: 40rem)') && hasWeek
   const showTrend = useMediaQuery('(min-width: 40rem) and (max-width: 63.999rem), (min-width: 80rem)')
-  const cols = 3 + Number(showLast) + Number(showWeek) + Number(showTrend)
+  const cols = planner ? 1 : 3 + Number(showLast) + Number(showWeek) + Number(showTrend)
 
   return (
     <Panel
@@ -134,7 +137,7 @@ export function CurrencyTable({
       bodyClassName="flex flex-1 flex-col"
       title={
         <span className="flex items-center gap-2" id="all-h">
-          Currency prices
+          {planner ? 'Flip planner' : 'Currency prices'}
           <span className="text-[13px] font-normal text-t-muted" aria-live="polite">
             {query || only ? `${rows.length} of ${trends.length}` : trends.length}
           </span>
@@ -195,28 +198,29 @@ export function CurrencyTable({
       )}
       <div className="relative min-h-0 flex-1 lg:min-h-[30rem]">
         <div
+          key={planner?.order ?? 'prices'}
           className="max-h-[76svh] overflow-auto rounded-b-[14px] lg:absolute lg:inset-0 lg:max-h-none"
           onKeyDown={onKeyDown}
         >
           <table className="t-table table-fixed" aria-labelledby="all-h">
             <caption className="sr-only">
-              Latest prices in {unit === 'exalt' ? 'Exalted' : 'Divine'} Orbs. Muted rows have limited price data or thin trading.
+              {planner ? 'Buy limits, sell targets and net profit per item in local time.' : 'Latest prices. Muted rows have limited price data or thin trading.'}
+              {' '}Prices in {unit === 'exalt' ? 'Exalted' : 'Divine'} Orbs.
             </caption>
             <thead>
-              <tr>
+              {planner ? <tr><PlanHeader /></tr> : <tr>
                 {head('name', 'Currency')}
                 {head('price', 'Price', 'num w-[5.5rem] px-1! sm:w-[6.25rem]')}
                 {head('last', 'Last', 'num hidden w-20 px-1! md:table-cell')}
                 {head('24h', '24h', 'num w-[4.5rem] px-1! sm:w-20')}
                 {hasWeek && head('7d', '7d', 'num hidden w-20 px-1! sm:table-cell')}
                 <th scope="col" className="hidden w-[6.75rem] text-right! sm:max-lg:table-cell xl:table-cell">7d trend</th>
-              </tr>
+              </tr>}
             </thead>
             <tbody ref={body}>
               {rows.map((t) => {
                 const sel = t.id === selectedId
                 const watched = ids.has(t.id)
-                const week = recentValues(t)
                 const open = () => onOpen(t.id)
                 return (
                   <Fragment key={t.id}>
@@ -225,7 +229,7 @@ export function CurrencyTable({
                       title={t.tradeable ? t.name : `${t.name} · ${t.untradeableReason}`}
                       className={cx('h-[3.25rem] cursor-pointer scroll-mt-12', sel && 'bg-t-accent/5', !t.tradeable && 'text-t-muted')}
                     >
-                      <td className={cx('py-1.5! pr-1! pl-1! sm:pl-3!', sel && 'shadow-[inset_3px_0_0_var(--color-t-accent)]')}>
+                      <td className={cx('py-1.5! pl-1! sm:pl-3!', !planner && 'pr-1!', sel && 'shadow-[inset_3px_0_0_var(--color-t-accent)]')}>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -251,37 +255,27 @@ export function CurrencyTable({
                               e.stopPropagation()
                               open()
                             }}
-                            className={cx('flex min-w-0 flex-1 items-center gap-2 text-left text-[13px] font-medium sm:gap-2.5 sm:text-sm', sel && 'text-t-accent')}
+                            className={cx('group flex min-w-0 flex-1 items-center gap-2 text-left text-[13px] font-medium sm:gap-2.5 sm:text-sm', sel && 'text-t-accent')}
                           >
-                            <span className="hidden min-[360px]:flex"><CurrencyIcon id={t.id} size={28} /></span>
-                            <span className="min-w-0">
-                              <span className="line-clamp-2 [overflow-wrap:anywhere]">{t.name}</span>
-                              {!t.tradeable && (
-                                <span className="block truncate text-xs font-normal text-t-faint">
-                                  Thin market<span className="sr-only">. {t.untradeableReason}</span>
+                            {planner && t.flip.plan ? (
+                              <PlanRow t={t} now={planner.now} plan={t.flip.plan} />
+                            ) : (
+                              <>
+                                <span className="hidden min-[360px]:flex"><CurrencyIcon id={t.id} size={28} /></span>
+                                <span className="min-w-0">
+                                  <span className="line-clamp-2 [overflow-wrap:anywhere]">{t.name}</span>
+                                  {!t.tradeable && (
+                                    <span className="block truncate text-xs font-normal text-t-faint">
+                                      Thin market<span className="sr-only">. {t.untradeableReason}</span>
+                                    </span>
+                                  )}
                                 </span>
-                              )}
-                            </span>
+                              </>
+                            )}
                           </button>
                         </div>
                       </td>
-                      <td className="num px-1! text-[13px] font-medium sm:text-sm">
-                        <Num key={unit} value={t.current} format={fmtNum} />
-                        <span className="ml-1 text-xs font-normal text-t-muted">{unitShort(unit)}</span>
-                      </td>
-                      <td className="num hidden px-1! md:table-cell" title={t.changeLast ? `vs ${trimNum(t.changeLast.hours, 1)}h earlier` : undefined}>
-                        <Change value={t.changeLast?.change} className="text-[13px]" />
-                      </td>
-                      <td className="num px-1!">
-                        <Change value={t.change24h} className="text-[13px]" />
-                      </td>
-                      {hasWeek && <td className="num hidden px-1! sm:table-cell"><Change value={t.change7d} className="text-[13px]" /></td>}
-                      <td className="hidden sm:max-lg:table-cell xl:table-cell" title={`Recent trend · ${t.trend}`}>
-                        <span className="sr-only">{t.trend}</span>
-                        {week.length >= 2 ? (
-                          <Spark values={week} width={72} height={24} className={cx('ml-auto block max-w-full', !t.tradeable && 'opacity-60')} />
-                        ) : <span className="block text-right text-t-faint">—</span>}
-                      </td>
+                      {!planner && <PriceCells t={t} unit={unit} hasWeek={hasWeek} />}
                     </tr>
                     {sel && inlineDetail && (
                       <tr>
@@ -296,11 +290,13 @@ export function CurrencyTable({
               {rows.length === 0 && (
                 <tr>
                   <td colSpan={cols} className="py-8! text-center! text-sm text-t-muted [overflow-wrap:anywhere]">
-                    {only && !available ? (
+                    {planner && !trends.length ? (
+                      <>No qualifying flips. At least 3 paired days and a 70% win rate after costs are required.</>
+                    ) : only && !available ? (
                       <div className="mx-auto max-w-xs space-y-3">
                         <Star aria-hidden className="mx-auto text-t-accent" size={23} />
                         <p>{ids.size
-                          ? 'No watched currencies have prices in this view. Try changing the price unit.'
+                          ? 'No watched currencies match this view. Try changing the price unit.'
                           : 'Your watchlist is empty. Select a star beside a currency to save it here.'}</p>
                         <button type="button" className="font-medium text-t-accent hover:underline" onClick={() => { setOnly(false); onQuery('') }}>
                           Show all currencies
@@ -317,5 +313,30 @@ export function CurrencyTable({
         </div>
       </div>
     </Panel>
+  )
+}
+
+function PriceCells({ t, unit, hasWeek }: { t: CurrencyTrend; unit: MarketUnit; hasWeek: boolean }) {
+  const week = recentValues(t)
+  return (
+    <>
+      <td className="num px-1! text-[13px] font-medium sm:text-sm">
+        <Num key={unit} value={t.current} format={fmtNum} />
+        <span className="ml-1 text-xs font-normal text-t-muted">{unitShort(unit)}</span>
+      </td>
+      <td className="num hidden px-1! md:table-cell" title={t.changeLast ? `vs ${trimNum(t.changeLast.hours, 1)}h earlier` : undefined}>
+        <Change value={t.changeLast?.change} className="text-[13px]" />
+      </td>
+      <td className="num px-1!">
+        <Change value={t.change24h} className="text-[13px]" />
+      </td>
+      {hasWeek && <td className="num hidden px-1! sm:table-cell"><Change value={t.change7d} className="text-[13px]" /></td>}
+      <td className="hidden sm:max-lg:table-cell xl:table-cell" title={`Recent trend · ${t.trend}`}>
+        <span className="sr-only">{t.trend}</span>
+        {week.length >= 2 ? (
+          <Spark values={week} width={72} height={24} className={cx('ml-auto block max-w-full', !t.tradeable && 'opacity-60')} />
+        ) : <span className="block text-right text-t-faint">—</span>}
+      </td>
+    </>
   )
 }

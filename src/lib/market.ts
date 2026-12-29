@@ -1,7 +1,6 @@
 // Market trend analysis over public/price-history.json: price changes, volatility, and the day/night
 // pattern of each currency so the user can see when to buy (cheap hours) and when to sell (pricey hours).
-// Pure functions except loadPriceHistory. History is sampled about every 6 hours (4 points a day),
-// but nothing here assumes a fixed step: hourly data works too.
+// Pure functions except loadPriceHistory. The hourly feed can have gaps or six-hourly fallback quotes.
 import { getCurrency } from '../data/currency'
 import type { PriceHistory } from './price-history-types'
 
@@ -18,7 +17,7 @@ export interface HourStat {
   /** Local hour 0-23 in the chosen time zone. */
   hour: number
   /**
-   * Mean deviation (fraction, 0.03 = +3%) of prices sampled in this hour from the centred 24h
+   * Median deviation (fraction, 0.03 = +3%) of prices sampled in this hour from the centred 24h
    * moving average. 0 when samples is 0.
    */
   avgDeviation: number
@@ -41,6 +40,25 @@ export interface TimeBlockStat {
 
 export type Confidence = 'low' | 'medium' | 'high'
 
+export interface FlipPair {
+  /** Calendar date of purchase in the analysis time zone, as YYYY-MM-DD. */
+  day: string
+  buy: number
+  sell: number
+  netReturn: number
+}
+
+export interface FlipPlan {
+  buyHour: number
+  sellHour: number
+  buyLimit: number
+  sellTarget: number
+  netProfit: number
+  netReturn: number
+  wins: number
+  pairs: FlipPair[]
+}
+
 export interface FlipAdvice {
   /** Local hour that is cheapest on average (buy), among sampled hours. undefined without data. */
   buyHour?: number
@@ -54,12 +72,13 @@ export interface FlipAdvice {
    */
   expectedMarginPct: number
   confidence: Confidence
-  /** Share of days (0-1) on which the sell hour really was above the buy hour. undefined if no paired days. */
+  /** Share of complete pairs that cleared the estimated round-trip cost. */
   consistency?: number
-  /** Days that had both a buy-hour and a sell-hour sample. */
+  /** Days with a purchase quote and the following sale quote, including overnight sales. */
   pairedDays: number
-  /** Margin beats FLIP_FEE (spread + fees) and confidence is at least medium. */
+  /** A positive net margin with sufficient evidence and a recent price baseline. */
   worthIt: boolean
+  plan?: FlipPlan
 }
 
 export interface CurrencyTrend {
@@ -222,7 +241,9 @@ function formatter(timeZone: string | undefined): Intl.DateTimeFormat {
   return f
 }
 
-function localParts(t: Date, timeZone: string | undefined): { hour: number; day: string } {
+// A local calendar date encoded at UTC midnight for calendar arithmetic across DST.
+function localParts(t: Date, timeZone: string | undefined): { hour: number; day: number } {
+  if (!timeZone) return { hour: t.getHours(), day: Date.UTC(t.getFullYear(), t.getMonth(), t.getDate()) }
   let parts: Intl.DateTimeFormatPart[]
   try {
     parts = formatter(timeZone).formatToParts(t)
@@ -231,7 +252,7 @@ function localParts(t: Date, timeZone: string | undefined): { hour: number; day:
   }
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? ''
   const hour = Number(get('hour')) % 24
-  return { hour: Number.isFinite(hour) ? hour : t.getHours(), day: `${get('year')}-${get('month')}-${get('day')}` }
+  return { hour, day: Date.UTC(Number(get('year')), Number(get('month')) - 1, Number(get('day'))) }
 }
 
 // ---------- maths ----------
@@ -272,21 +293,22 @@ function priceNear(series: SeriesPoint[], target: number, tol: number): number |
  * ±12h away get half weight, so 6-hourly and hourly sampling both cancel a daily cycle).
  * Only points with data reaching ~12h on both sides get a value; detrending removes steady rises.
  */
-function detrend(series: SeriesPoint[]): { t: Date; dev: number }[] {
-  const out: { t: Date; dev: number }[] = []
+function detrend(series: SeriesPoint[]): { index: number; dev: number }[] {
+  const out: { index: number; dev: number }[] = []
   const half = 12 * HOUR
   const tol = 1.5 * HOUR
   const ts = series.map((p) => p.t.getTime())
+  let left = 0
   for (let i = 0; i < series.length; i++) {
     const t0 = ts[i]
+    while (ts[left] < t0 - half - tol) left++
     let sw = 0
     let sum = 0
     let minDt = 0
     let maxDt = 0
-    for (let j = 0; j < series.length; j++) {
+    for (let j = left; j < series.length && ts[j] <= t0 + half + tol; j++) {
       const dt = ts[j] - t0
       const a = Math.abs(dt)
-      if (a > half + tol) continue
       const w = a >= half - tol ? 0.5 : 1
       sw += w
       sum += w * Math.log(series[j].price)
@@ -295,7 +317,7 @@ function detrend(series: SeriesPoint[]): { t: Date; dev: number }[] {
     }
     if (minDt > -(half - tol) || maxDt < half - tol || sw < 2) continue
     const ma = Math.exp(sum / sw)
-    out.push({ t: series[i].t, dev: series[i].price / ma - 1 })
+    out.push({ index: i, dev: series[i].price / ma - 1 })
   }
   return out
 }
@@ -316,6 +338,24 @@ function emptyProfile(): HourStat[] {
   return Array.from({ length: 24 }, (_, hour) => ({ hour, avgDeviation: 0, samples: 0 }))
 }
 
+/** Key both legs by purchase date. A missing sale must never roll forward to a different day. */
+function pairedPrices(series: SeriesPoint[], local: ReturnType<typeof localParts>[], buy: number, sell: number): FlipPair[] {
+  const days = new Map<number, { buy?: number; sell?: number }>()
+  for (const [i, { hour, day }] of local.entries()) {
+    if (hour !== buy && hour !== sell) continue
+    const key = hour === sell && sell < buy ? day - DAY : day
+    const pair = days.get(key) ?? {}
+    if (hour === buy) pair.buy = series[i].price
+    else pair.sell = series[i].price
+    days.set(key, pair)
+  }
+  const pairs: FlipPair[] = []
+  for (const [key, { buy, sell }] of days) {
+    if (buy === undefined || sell === undefined) continue
+    pairs.push({ day: new Date(key).toISOString().slice(0, 10), buy, sell, netReturn: sell / buy - (1 + FLIP_FEE) })
+  }
+  return pairs
+}
 
 /** Full trend analysis for one currency. Never throws; empty/short histories give low-confidence results. */
 export function analyzeCurrency(
@@ -380,7 +420,8 @@ export function analyzeCurrency(
   }
 
   // --- day/night profile ---
-  const devs = detrend(series).map((x) => ({ ...x, ...localParts(x.t, timeZone) }))
+  const local = series.map((p) => localParts(p.t, timeZone))
+  const devs = detrend(series).map((x) => ({ dev: x.dev, hour: local[x.index].hour }))
   const hourProfile = emptyProfile()
   // Medians, not means: one odd listing must not decide the pattern.
   const hourDevs: number[][] = Array.from({ length: 24 }, () => [])
@@ -410,9 +451,6 @@ export function analyzeCurrency(
   // --- flip advice ---
   // Buy/sell windows are 6-hour blocks: picking the single best of 24 hours mostly finds noise.
   const dataDays = series.length >= 2 ? (lastMs - series[0].t.getTime()) / DAY : 0
-  let expectedMarginPct = 0
-  let consistency: number | undefined
-  let pairedDays = 0
   let buyBlock: TimeBlockStat | undefined
   let sellBlock: TimeBlockStat | undefined
   for (const b of timeBlocks) {
@@ -428,43 +466,52 @@ export function analyzeCurrency(
   }
   const buyHour = pickHour(buyBlock, (a, c) => a.avgDeviation < c.avgDeviation)
   const sellHour = pickHour(sellBlock, (a, c) => a.avgDeviation > c.avgDeviation)
-  if (buyBlock && sellBlock && buyBlock.key !== sellBlock.key) {
-    expectedMarginPct = (1 + sellBlock.avgDeviation) / (1 + buyBlock.avgDeviation) - 1
-    const byDay = new Map<string, { buy: number[]; sell: number[] }>()
-    for (const x of devs) {
-      const isBuy = inBlock(x.hour, buyBlock)
-      if (!isBuy && !inBlock(x.hour, sellBlock)) continue
-      const e = byDay.get(x.day) ?? { buy: [], sell: [] }
-      ;(isBuy ? e.buy : e.sell).push(x.dev)
-      byDay.set(x.day, e)
-    }
-    let wins = 0
-    for (const e of byDay.values()) {
-      if (!e.buy.length || !e.sell.length) continue
-      pairedDays++
-      if (median(e.sell) > median(e.buy)) wins++
-    }
-    if (pairedDays) consistency = wins / pairedDays
-  }
+  const blockMargin = buyBlock && sellBlock ? (1 + sellBlock.avgDeviation) / (1 + buyBlock.avgDeviation) - 1 : 0
+  const pairs = buyHour !== undefined && sellHour !== undefined && buyHour !== sellHour
+    ? pairedPrices(series, local, buyHour, sellHour) : []
+  const pairedDays = pairs.length
+  const wins = pairs.filter((p) => p.netReturn > 0).length
+  const consistency = pairedDays ? wins / pairedDays : undefined
+  // Cap the detrended estimate at the actual median move between those two hours.
+  const expectedMarginPct = Math.min(blockMargin, median(pairs.map((p) => p.sell / p.buy - 1)))
 
   // --- liquidity ---
   const exaltSeries = unit === 'exalt' ? series : seriesFor(history, id, 'exalt')
   const exaltNow = exaltSeries[exaltSeries.length - 1]?.price
   // Share of the history's own sample times (hourly or 6-hourly) in this item's span that have a price.
   const firstMs = series[0]?.t.getTime()
-  const slots = firstMs === undefined ? 0 : (history?.points ?? []).filter((p) => { const ms = Date.parse(p.t); return ms >= firstMs && ms <= lastMs }).length
+  let latest = lastMs
+  let slots = 0
+  for (const point of history?.points ?? []) {
+    const ms = Date.parse(point.t)
+    if (ms > latest) latest = ms
+    if (ms >= firstMs && ms <= lastMs) slots++
+  }
   const coverage = slots ? series.length / slots : 0
   const typicalStep = returns.length ? median(returns.map(Math.abs)) : 0
   let untradeableReason: string | undefined
   if (exaltNow === undefined) untradeableReason = 'No price data.'
   else if (exaltNow < MIN_TRADE_EXALTS) untradeableReason = `Worth under ${MIN_TRADE_EXALTS} exalted — too cheap and thinly traded to flip.`
+  else if (latest - lastMs > 7 * HOUR) untradeableReason = 'The latest quote is more than 7 hours behind the market history.'
   else if (coverage < MIN_COVERAGE) untradeableReason = 'Rarely traded: many hours have no price.'
   else if (typicalStep > MAX_TYPICAL_STEP) untradeableReason = 'Price jumps a lot from hour to hour — too few listings to trust.'
   const tradeable = untradeableReason === undefined
 
   let confidence: Confidence = 'low'
-  if (tradeable && expectedMarginPct <= MAX_PLAUSIBLE_MARGIN && consistency !== undefined && dataDays >= 3 && pairedDays >= 2 && consistency >= 0.7) {
+  if (tradeable && blockMargin <= MAX_PLAUSIBLE_MARGIN && consistency !== undefined && dataDays >= 3 && pairedDays >= 3 && consistency >= 0.7) {
     confidence = dataDays >= 7 && pairedDays >= 5 && consistency >= 0.85 ? 'high' : 'medium'
+  }
+  const netReturn = expectedMarginPct - FLIP_FEE
+  let plan: FlipPlan | undefined
+  if (confidence !== 'low' && netReturn > 0 && buyBlock && buyHour !== undefined && sellHour !== undefined) {
+    const day = series.filter((p) => lastMs - p.t.getTime() < DAY)
+    if (day.length >= 3 && lastMs - day[0].t.getTime() >= 12 * HOUR) {
+      const buyLimit = median(day.map((p) => p.price)) * (1 + buyBlock.avgDeviation)
+      plan = {
+        buyHour, sellHour, buyLimit, sellTarget: buyLimit * (1 + expectedMarginPct),
+        netProfit: buyLimit * netReturn, netReturn, wins, pairs,
+      }
+    }
   }
   const flip: FlipAdvice = {
     buyHour,
@@ -475,7 +522,8 @@ export function analyzeCurrency(
     confidence,
     consistency,
     pairedDays,
-    worthIt: tradeable && expectedMarginPct > FLIP_FEE && expectedMarginPct <= MAX_PLAUSIBLE_MARGIN && confidence !== 'low',
+    worthIt: !!plan,
+    plan,
   }
 
   return {

@@ -11,6 +11,7 @@ import {
   topFlips,
 } from '../market'
 import type { PriceHistory, PricePoint } from '../price-history-types'
+import { nextHours, sortedPlans } from '../../designs/terminal/market/helpers'
 
 const HOUR = 3_600_000
 const START = Date.UTC(2026, 11, 1, 3, 7) // 03:07 UTC, then 09:07, 15:07, 21:07 ...
@@ -146,6 +147,72 @@ describe('analyzeCurrency: day/night pattern', () => {
     expect(t.current).toBeCloseTo(f(Date.parse(hd.points.at(-1)!.t)) / 500)
     expect(t.cheapestHour).toBe(3)
     expect(t.priciestHour).toBe(15)
+  })
+})
+
+describe('flip plans', () => {
+  const opts = { unit: 'exalt', timeZone: 'UTC' } as const
+  const overnight = (k: number) => [105, 100, 100, 95][k % 4]
+
+  it('only pairs an evening purchase with the following morning and counts wins after costs', () => {
+    const h = makeHistory(['chaos-orb'], 10, (_id, _ms, k) => k === 12 ? null : k === 20 ? 96 : overnight(k))
+    const { flip } = analyzeCurrency(h, 'chaos-orb', opts)
+    const plan = flip.plan!
+    expect(plan).toMatchObject({ buyHour: 21, sellHour: 3, wins: 7 })
+    expect(flip.pairedDays).toBe(8)
+    expect(flip.consistency).toBe(7 / 8)
+    expect(plan.pairs.map((p) => p.day)).toEqual([1, 2, 4, 5, 6, 7, 8, 9].map((d) => `2026-12-0${d}`))
+    expect(plan.pairs[3]).toMatchObject({ buy: 95, sell: 96 })
+    expect(plan.pairs[3].netReturn).toBeLessThan(0)
+    expect(plan.buyLimit).toBeCloseTo(95, 0)
+    expect(plan.sellTarget).toBeCloseTo(105, 0)
+    expect(plan.netProfit).toBeCloseTo(plan.sellTarget - 1.02 * plan.buyLimit, 8)
+    expect(plan.netReturn).toBeCloseTo(plan.netProfit / plan.buyLimit, 8)
+  })
+
+  it('keeps hours local, scales targets with the price unit and never counts a day twice', () => {
+    const h = makeHistory(['chaos-orb'], 10, (_id, _ms, k) => overnight(k))
+    h.points.push(h.points[4])
+    const { plan } = analyzeCurrency(h, 'chaos-orb', { unit: 'divine', timeZone: 'Europe/Copenhagen' }).flip
+    expect(plan).toMatchObject({ buyHour: 22, sellHour: 4, wins: 9 })
+    expect(plan?.buyLimit).toBeCloseTo(95 / 400, 3)
+    expect(plan?.sellTarget).toBeCloseTo(105 / 400, 3)
+  })
+
+  it('rejects a falling market despite a repeating price cycle, and requires a recent baseline', () => {
+    const falling = makeHistory(['chaos-orb'], 10, (_id, _ms, k) => [103, 100, 100, 97][k % 4] * 0.92 ** Math.floor(k / 4))
+    const { flip } = analyzeCurrency(falling, 'chaos-orb', opts)
+    expect(flip.consistency).toBe(0)
+    expect(flip.plan).toBeUndefined()
+    const gap = makeHistory(['chaos-orb'], 10, (_id, _ms, k) => overnight(k))
+    gap.points.splice(34, 5)
+    expect(analyzeCurrency(gap, 'chaos-orb', opts).flip.plan).toBeUndefined()
+  })
+
+  it('does not recommend a lagging item or a rise too small to pay for the spread', () => {
+    const h = makeHistory(['lagging', 'small'], 10, (id, _ms, k) =>
+      id === 'lagging' ? (k < 38 ? overnight(k) : null) : [101, 100, 100, 100][k % 4])
+    expect(analyzeCurrency(h, 'lagging', opts).untradeableReason).toMatch(/behind/)
+    expect(analyzeCurrency(h, 'small', opts).flip.consistency).toBe(0)
+    expect(topFlips(analyzeMarket(h, opts), 5)).toEqual([])
+  })
+
+  it('orders by cost, return or the next local entry, with overnight sales after the purchase', () => {
+    const h = makeHistory(['overnight', 'cheap'], 10, (id, _ms, k) =>
+      id === 'overnight' ? overnight(k) : [9.7, 10, 10.3, 10][k % 4])
+    const trends = analyzeMarket(h, opts)
+    expect(sortedPlans(trends, 'net', 2)[0].id).toBe('overnight')
+    expect(sortedPlans(trends, 'cost', 2)[0].id).toBe('cheap')
+    expect(sortedPlans(trends, 'next', 2)[0].id).toBe('cheap')
+    const first = sortedPlans(trends, 'next', 21)[0]
+    expect(first.id).toBe('overnight')
+    const plan = first.flip.plan!
+    const now = new Date(2026, 11, 1, 21, 59)
+    expect(nextHours(plan, now, false)).toEqual({ buy: '21:00 · now', sell: 'Tomorrow 03:00', active: true })
+    expect(nextHours(plan, now, true).active).toBe(false)
+    const after = nextHours(plan, new Date(2026, 11, 1, 22), false)
+    expect(after.buy).toBe('Tomorrow 21:00')
+    expect(after.sell).toBe(new Date(2026, 11, 3).toLocaleDateString(undefined, { weekday: 'short' }) + ' 03:00')
   })
 })
 

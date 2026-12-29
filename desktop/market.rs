@@ -78,6 +78,27 @@ pub struct FlipAdvice {
     pub consistency: Option<f64>,
     pub paired_days: usize,
     pub worth_it: bool,
+    pub plan: Option<FlipPlan>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FlipPlan {
+    pub buy_hour: usize,
+    pub sell_hour: usize,
+    pub buy_limit: f64,
+    pub sell_target: f64,
+    pub net_profit: f64,
+    pub net_return: f64,
+    pub wins: usize,
+    pub pairs: Vec<FlipPair>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FlipPair {
+    pub day: NaiveDate,
+    pub buy: f64,
+    pub sell: f64,
+    pub net_return: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,7 +242,6 @@ fn daily_slope(series: &[SeriesPoint]) -> Option<f64> {
 }
 
 struct Deviation {
-    day: NaiveDate,
     hour: usize,
     dev: f64,
 }
@@ -259,7 +279,6 @@ fn detrend(series: &[SeriesPoint], zone: &impl TimeZone) -> Vec<Deviation> {
         }
         let local = p.t.with_timezone(zone);
         out.push(Deviation {
-            day: local.date_naive(),
             hour: local.hour() as usize,
             dev: p.price / (sum / weight).exp() - 1.0,
         });
@@ -283,8 +302,48 @@ fn best_hour(profile: &[HourStat], high: bool) -> Option<usize> {
         .map(|h| h.hour)
 }
 
+/// Compare observed quotes at the proposed hours. Key both legs by the local
+/// purchase date, so an overnight sale must be on the very next calendar day.
+fn paired_prices(
+    series: &[SeriesPoint],
+    zone: &impl TimeZone,
+    buy: usize,
+    sell: usize,
+) -> Vec<FlipPair> {
+    let mut days = BTreeMap::<NaiveDate, (Option<f64>, Option<f64>)>::new();
+    for p in series {
+        let local = p.t.with_timezone(zone);
+        let hour = local.hour() as usize;
+        let day = local.date_naive();
+        if hour == buy {
+            days.entry(day).or_default().0 = Some(p.price);
+        } else if hour == sell {
+            let key = if sell < buy {
+                day.pred_opt()
+            } else {
+                Some(day)
+            };
+            if let Some(key) = key {
+                days.entry(key).or_default().1 = Some(p.price);
+            }
+        }
+    }
+    days.into_iter()
+        .filter_map(|(day, (buy, sell))| {
+            let (buy, sell) = (buy?, sell?);
+            Some(FlipPair {
+                day,
+                buy,
+                sell,
+                net_return: sell / buy - (1.0 + FLIP_FEE),
+            })
+        })
+        .collect()
+}
+
 fn flip_advice(
-    devs: &[Deviation],
+    series: &[SeriesPoint],
+    zone: &impl TimeZone,
     profile: &[HourStat],
     blocks: &[TimeBlockStat],
     data_days: f64,
@@ -296,35 +355,25 @@ fn flip_advice(
         .clone()
         .min_by(|a, b| a.avg_deviation.total_cmp(&b.avg_deviation));
     let sell = sampled.min_by(|a, b| b.avg_deviation.total_cmp(&a.avg_deviation));
-    let mut expected_margin_pct = 0.0;
-    let mut wins = 0;
-    let mut paired_days = 0;
-    if let (Some(buy), Some(sell)) = (buy, sell) {
-        if buy.key != sell.key {
-            expected_margin_pct = (1.0 + sell.avg_deviation) / (1.0 + buy.avg_deviation) - 1.0;
-            let mut days = BTreeMap::<NaiveDate, (Vec<f64>, Vec<f64>)>::new();
-            for d in devs {
-                if (buy.start_hour..buy.end_hour).contains(&d.hour) {
-                    days.entry(d.day).or_default().0.push(d.dev);
-                } else if (sell.start_hour..sell.end_hour).contains(&d.hour) {
-                    days.entry(d.day).or_default().1.push(d.dev);
-                }
-            }
-            for (buys, sells) in days.into_values() {
-                if !buys.is_empty() && !sells.is_empty() {
-                    paired_days += 1;
-                    if median(sells) > median(buys) {
-                        wins += 1;
-                    }
-                }
-            }
-        }
-    }
+    let buy_hour = buy.and_then(|b| best_hour(&profile[b.start_hour..b.end_hour], false));
+    let sell_hour = sell.and_then(|b| best_hour(&profile[b.start_hour..b.end_hour], true));
+    let block_margin = buy.zip(sell).map_or(0.0, |(b, s)| {
+        (1.0 + s.avg_deviation) / (1.0 + b.avg_deviation) - 1.0
+    });
+    let pairs = match (buy_hour, sell_hour) {
+        (Some(b), Some(s)) if b != s => paired_prices(series, zone, b, s),
+        _ => vec![],
+    };
+    let paired_days = pairs.len();
+    let wins = pairs.iter().filter(|p| p.net_return > 0.0).count();
+    // Don't extrapolate a sustained rise or a single exceptional sale.
+    let typical = median(pairs.iter().map(|p| p.sell / p.buy - 1.0).collect());
+    let expected_margin_pct = block_margin.min(typical);
     let consistency = (paired_days > 0).then(|| wins as f64 / paired_days as f64);
     let confidence = if !tradeable
-        || expected_margin_pct > MAX_PLAUSIBLE_MARGIN
+        || block_margin > MAX_PLAUSIBLE_MARGIN
         || data_days < 3.0
-        || paired_days < 2
+        || paired_days < 3
         || consistency.unwrap_or(0.0) < 0.7
     {
         "low"
@@ -333,16 +382,40 @@ fn flip_advice(
     } else {
         "medium"
     };
+    let plan = (|| {
+        let net_return = expected_margin_pct - FLIP_FEE;
+        if confidence == "low" || net_return <= 0.0 {
+            return None;
+        }
+        let end = series.last()?.t;
+        let recent = &series[series.partition_point(|p| end - p.t >= chrono::Duration::days(1))..];
+        if recent.len() < 3 || end - recent.first()?.t < chrono::Duration::hours(12) {
+            return None;
+        }
+        let base = median(recent.iter().map(|p| p.price).collect());
+        let buy_limit = base * (1.0 + buy?.avg_deviation);
+        Some(FlipPlan {
+            buy_hour: buy_hour?,
+            sell_hour: sell_hour?,
+            buy_limit,
+            sell_target: buy_limit * (1.0 + expected_margin_pct),
+            net_profit: buy_limit * net_return,
+            net_return,
+            wins,
+            pairs,
+        })
+    })();
     FlipAdvice {
-        buy_hour: buy.and_then(|b| best_hour(&profile[b.start_hour..b.end_hour], false)),
-        sell_hour: sell.and_then(|b| best_hour(&profile[b.start_hour..b.end_hour], true)),
+        buy_hour,
+        sell_hour,
         buy_block: buy.map(|b| b.key),
         sell_block: sell.map(|b| b.key),
         expected_margin_pct,
         confidence,
         consistency,
         paired_days,
-        worth_it: confidence != "low" && expected_margin_pct > FLIP_FEE,
+        worth_it: plan.is_some(),
+        plan,
     }
 }
 
@@ -454,6 +527,12 @@ fn analyze(
         Some(ex) if ex < MIN_TRADE_EXALTS => {
             Some("Worth under 1 exalted and too thinly traded to flip.")
         }
+        _ if rows
+            .last()
+            .is_some_and(|(t, _)| t.timestamp_millis() - last_ms > 7 * HOUR) =>
+        {
+            Some("The latest quote is more than 7 hours behind the market history.")
+        }
         _ if coverage < 0.6 => Some("Many samples have no price."),
         _ if median(returns.into_iter().map(f64::abs).collect()) > 0.08 => {
             Some("The price jumps too much between samples to be reliable.")
@@ -461,7 +540,14 @@ fn analyze(
         _ => None,
     };
     let tradeable = untradeable_reason.is_none();
-    let flip = flip_advice(&devs, &hour_profile, &time_blocks, data_days, tradeable);
+    let flip = flip_advice(
+        &series,
+        zone,
+        &hour_profile,
+        &time_blocks,
+        data_days,
+        tradeable,
+    );
     CurrencyTrend {
         id: id.into(),
         name: currency_name(id),
@@ -633,6 +719,45 @@ mod tests {
         assert!(rising.day_swing < 0.002);
         assert!(!rising.flip.worth_it);
         assert_eq!(rising.trend, "rising");
+    }
+
+    #[test]
+    fn overnight_plans_use_only_complete_forward_pairs_and_subtract_spread() {
+        let mut h = history(40, |i| [105., 100., 100., 95.][i % 4]);
+        h.points[12].v[0] = None; // missing 03:00 sale for the third night
+        h.points[20].v[0] = Some(96.); // gross gain, net loss
+        let t = utc(&h);
+        let plan = t.flip.plan.unwrap();
+        assert_eq!((plan.buy_hour, plan.sell_hour), (21, 3));
+        assert_eq!((plan.wins, plan.pairs.len()), (7, 8));
+        assert_eq!(plan.pairs[2].day.to_string(), "2026-12-04");
+        assert_eq!(plan.pairs.last().unwrap().day.to_string(), "2026-12-09");
+        assert!(plan.pairs[3].net_return < 0.);
+        assert!((plan.buy_limit - 95.).abs() < 0.1);
+        assert!((plan.sell_target - 105.).abs() < 0.1);
+        assert!((plan.net_profit - (plan.sell_target - plan.buy_limit * 1.02)).abs() < 1e-10);
+        assert!((plan.net_profit / plan.buy_limit - plan.net_return).abs() < 1e-10);
+    }
+
+    #[test]
+    fn falling_prices_and_old_patterns_do_not_produce_plans() {
+        // Even with a repeatable day/night cycle, every overnight sale loses money.
+        let falling = history(40, |i| {
+            [103., 100., 100., 97.][i % 4] * 0.92_f64.powi((i / 4) as i32)
+        });
+        let t = utc(&falling);
+        assert_eq!(t.flip.consistency, Some(0.));
+        assert!(t.flip.plan.is_none());
+        let mut h = history(40, wave);
+        h.points.drain(34..39);
+        assert!(utc(&h).flip.plan.is_none());
+        let mut lagging = history(40, wave);
+        for point in &mut lagging.points[38..] {
+            point.v[0] = None;
+        }
+        assert!(utc(&lagging).flip.plan.is_none());
+        let small = history(40, |i| [101., 100., 100., 100.][i % 4]);
+        assert_eq!(utc(&small).flip.consistency, Some(0.));
     }
 
     #[test]

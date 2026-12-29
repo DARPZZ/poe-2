@@ -2,11 +2,11 @@ import { CalendarDays, Clock3, Info, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { analyzeMarket, FLIP_FEE, loadPriceHistory, type CurrencyTrend, type MarketUnit, type PriceHistory } from '../../lib/market'
 import { CurrencyIcon } from './CurrencyIcon'
-import { Change, Empty, Loading, Num, Panel, Spark } from './ui'
+import { Change, Empty, Loading, Num, Panel, Spark, Toggle } from './ui'
 import { cx, useMediaQuery } from './styles'
 import { DetailBody } from './market/Detail'
-import { FIRM_DAYS, HOUR, ago, duration, fmtNum, localTime, nextUpdate, recentValues, trimNum, unitShort } from './market/helpers'
-import { Flips, Movers } from './market/Sections'
+import { FIRM_DAYS, HOUR, ago, duration, fmtNum, localTime, nextUpdate, recentValues, sortedPlans, trimNum, unitShort, type FlipSort } from './market/helpers'
+import { Movers } from './market/Sections'
 import { CurrencyTable } from './market/Table'
 import { useWatchlist } from './market/useWatchlist'
 
@@ -17,18 +17,26 @@ export default function Market() {
   const [selected, setSelected] = useState<string>()
   const [openId, setOpenId] = useState<string>()
   const [query, setQuery] = useState('')
+  const [view, setView] = useState<'prices' | 'plans'>('prices')
+  const [order, setOrder] = useState<FlipSort>('net')
+  const planner = view === 'plans'
   const watchlist = useWatchlist()
   const desktop = useMediaQuery('(min-width: 1024px)')
   const detailRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     let live = true
-    void loadPriceHistory().then((h) => {
-      if (live) setHistory(h?.points.length ? h : null)
-    })
+    const refresh = async () => {
+      const h = await loadPriceHistory()
+      if (live) setHistory((previous) => h?.points.length ? h : previous ?? null)
+    }
+    void refresh()
+    // Keep an open planner current through the next data release, even if a request fails.
+    const poll = window.setInterval(refresh, 30 * 60_000)
     const tick = window.setInterval(() => setNow(new Date()), 30_000)
     return () => {
       live = false
+      window.clearInterval(poll)
       window.clearInterval(tick)
     }
   }, [])
@@ -38,6 +46,15 @@ export default function Market() {
   const trends = useMemo(
     () => analyzeMarket(history ?? undefined, { unit, now: new Date(analysisSlot * 10 * 60_000) }),
     [history, unit, analysisSlot],
+  )
+  const hour = now.getHours()
+  const plans = useMemo(() => sortedPlans(trends, order, hour), [trends, order, hour])
+  const table = planner ? plans : trends
+  const q = query.trim().toLowerCase()
+  const { only, ids } = watchlist
+  const visible = useMemo(
+    () => table.filter((t) => (!only || ids.has(t.id)) && (t.id.includes(q) || t.name.toLowerCase().includes(q))),
+    [table, only, ids, q],
   )
   const next = nextUpdate(now)
   if (history === undefined) return <Panel><Loading label="Loading price history" /></Panel>
@@ -50,7 +67,9 @@ export default function Market() {
   }
 
   const coreId = unit === 'exalt' ? 'divine-orb' : 'exalted-orb'
-  const selectedTrend = trends.find((t) => t.id === selected) ?? trends.find((t) => t.id === coreId) ?? trends[0]
+  const selectedTrend = planner
+    ? visible.find((t) => t.id === selected) ?? visible[0]
+    : trends.find((t) => t.id === selected) ?? trends.find((t) => t.id === coreId) ?? trends[0]
   const dataDays = Math.max(...trends.map((t) => t.dataDays))
   const updatedAt = new Date(history.updatedAt ?? history.points[history.points.length - 1].t)
   const age = Math.max(0, (now.getTime() - updatedAt.getTime()) / HOUR)
@@ -77,7 +96,7 @@ export default function Market() {
 
   // A shortcut to a currency outside the current search should also reveal its row.
   function pick(t: CurrencyTrend) {
-    const q = query.trim().toLowerCase()
+    if (!t.flip.plan) setView('prices')
     if (!t.id.includes(q) && !t.name.toLowerCase().includes(q)) setQuery('')
     if (!watchlist.ids.has(t.id)) watchlist.setOnly(false)
     setSelected(t.id)
@@ -87,7 +106,7 @@ export default function Market() {
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      <Quotes trends={trends} unit={unit} coreId={coreId} selectedId={selectedTrend.id} onPick={pick} />
+      <Quotes trends={trends} unit={unit} coreId={coreId} selectedId={selectedTrend?.id} onPick={pick} />
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 px-1 text-[13px] text-t-muted">
         <span className={cx('flex items-center gap-1.5', age > 7 && 'text-t-warn')} title={updatedAt.toLocaleString()}>
@@ -109,19 +128,49 @@ export default function Market() {
         </p>
       )}
 
+      <div className="flex flex-wrap items-center gap-3">
+        <Toggle
+          aria-label="Market view"
+          value={view}
+          options={[{ value: 'prices', label: 'Prices' }, { value: 'plans', label: `Flip planner (${plans.length})` }]}
+          onChange={(v) => {
+            setView(v)
+            setSelected(v === 'plans' ? undefined : selectedTrend?.id)
+            setOpenId(undefined)
+          }}
+        />
+        {planner && <>
+          <Toggle
+            aria-label="Sort flips by"
+            value={order}
+            options={[{ value: 'net', label: 'Net %' }, { value: 'next', label: 'Next buy' }, { value: 'cost', label: 'Lowest cost' }]}
+            onChange={(v) => {
+              setOrder(v)
+              setSelected(undefined)
+              setOpenId(undefined)
+            }}
+          />
+          <span className="text-[13px] text-t-muted sm:ml-auto">
+            Local time · {unitShort(unit)} per item · after {FLIP_FEE * 100}% estimated spread
+          </span>
+        </>}
+      </div>
+
       <div className="grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(400px,1fr)]">
         <CurrencyTable
-          trends={trends}
+          trends={table}
+          visible={visible}
+          planner={planner ? { now, order } : undefined}
           unit={unit}
           onUnit={setUnit}
           watchlist={watchlist}
           query={query}
           onQuery={setQuery}
-          selectedId={selectedTrend.id}
+          selectedId={selectedTrend?.id}
           onSelect={setSelected}
           onOpen={open}
           inlineDetail={
-            !desktop && openId === selectedTrend.id ? (
+            !desktop && selectedTrend && openId === selectedTrend.id ? (
               <DetailBody t={selectedTrend} unit={unit} now={now} headingId="detail-inline-h" />
             ) : undefined
           }
@@ -133,15 +182,14 @@ export default function Market() {
             aria-labelledby="detail-h"
             className="t-panel p-5 focus-visible:border-t-accent"
           >
-            <DetailBody t={selectedTrend} unit={unit} now={now} headingId="detail-h" />
+            {selectedTrend
+              ? <DetailBody t={selectedTrend} unit={unit} now={now} headingId="detail-h" />
+              : <h3 id="detail-h" className="text-sm text-t-muted">Select an item to inspect its price history.</h3>}
           </section>
         )}
       </div>
 
-      <div className="grid items-start gap-4 sm:gap-5 lg:grid-cols-2">
-        <Flips trends={trends} unit={unit} now={now} onPick={pick} />
-        <Movers trends={trends} unit={unit} onPick={pick} />
-      </div>
+      <Movers trends={trends} unit={unit} onPick={pick} />
 
       <p className="text-center text-xs leading-relaxed text-t-faint">
         Hourly history from poe2scout, refreshed every 6 hours with poe.ninja as a fallback. All times are local. Estimated spread {FLIP_FEE * 100}%.
@@ -152,7 +200,7 @@ export default function Market() {
 
 /** Common currencies act as shortcuts into the table and chart. Each sparkline covers 24 hours. */
 function Quotes({ trends, unit, coreId, selectedId, onPick }: {
-  trends: CurrencyTrend[]; unit: MarketUnit; coreId: string; selectedId: string; onPick: (t: CurrencyTrend) => void
+  trends: CurrencyTrend[]; unit: MarketUnit; coreId: string; selectedId?: string; onPick: (t: CurrencyTrend) => void
 }) {
   const ids = [coreId, 'chaos-orb', 'orb-of-annulment', 'vaal-orb']
   const picks = ids.map((id) => trends.find((t) => t.id === id)).filter((t) => t !== undefined)
