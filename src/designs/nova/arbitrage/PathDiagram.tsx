@@ -8,12 +8,9 @@ export interface DiagramLeg {
   rate: number
 }
 
-export function formatRate(r: number): string {
+function formatRate(r: number): string {
   if (!Number.isFinite(r)) return '?'
-  const a = Math.abs(r)
-  const digits = a >= 100 ? 0 : a >= 10 ? 1 : a >= 1 ? 2 : a >= 0.01 ? 3 : 5
-  const s = r.toFixed(digits)
-  return s.includes('.') ? s.replace(/\.?0+$/, '') : s
+  return Number(r.toPrecision(4)).toString()
 }
 
 function initials(name: string): string {
@@ -57,7 +54,7 @@ function Arrow({ rate, delay, fromName, toName }: { rate: number; delay: number;
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: delay + 0.25, duration: 0.3 }}
         className="mb-0.5 whitespace-nowrap font-nova-mono text-[11px] text-nova-text/90 sm:text-xs"
-        title={`1 ${fromName} → ${formatRate(rate)} ${toName}`}
+        title={`Average rate of ${formatRate(rate)} ${toName} per ${fromName}`}
       >
         ×{formatRate(rate)}
       </motion.span>

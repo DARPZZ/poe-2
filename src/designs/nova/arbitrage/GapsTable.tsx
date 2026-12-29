@@ -1,4 +1,4 @@
-// Cross-source price gaps: the same currency priced differently by two sources; buy where it is cheaper.
+// Reference prices from two sources, expressed in Exalted Orbs.
 import { motion } from 'motion/react'
 import { Badge } from '../ui'
 import { formatExalts } from '../../../lib/prices'
@@ -6,7 +6,7 @@ import type { crossSourceGaps } from '../../../lib/arbitrage'
 
 export type Gap = ReturnType<typeof crossSourceGaps>[number]
 
-export function GapsTable({ gaps, primary, alt, divineInExalts }: { gaps: Gap[]; primary: string; alt: string; divineInExalts?: number }) {
+export function GapsTable({ gaps, primary, alt }: { gaps: Gap[]; primary: string; alt: string }) {
   return (
     <div className="-mx-5 overflow-x-auto px-5">
       <table className="w-full min-w-[34rem] border-separate border-spacing-y-1 text-sm">
@@ -17,7 +17,7 @@ export function GapsTable({ gaps, primary, alt, divineInExalts }: { gaps: Gap[];
             <th scope="col" className="px-3 py-2 text-right font-medium">{primary}</th>
             <th scope="col" className="px-3 py-2 text-right font-medium">{alt}</th>
             <th scope="col" className="px-3 py-2 text-right font-medium">Gap</th>
-            <th scope="col" className="px-3 py-2 font-medium">Buy at</th>
+            <th scope="col" className="px-3 py-2 font-medium">Lower estimate</th>
           </tr>
         </thead>
         <tbody>
@@ -33,8 +33,8 @@ export function GapsTable({ gaps, primary, alt, divineInExalts }: { gaps: Gap[];
                 className="bg-nova-surface-2/50 transition-colors hover:bg-nova-surface-2"
               >
                 <th scope="row" className="rounded-l-xl px-3 py-2.5 text-left font-medium text-nova-text">{g.name}</th>
-                <td className={`px-3 py-2.5 text-right font-nova-mono ${primaryCheaper ? 'text-nova-up' : 'text-nova-muted'}`}>{formatExalts(g.primaryExalts, divineInExalts)}</td>
-                <td className={`px-3 py-2.5 text-right font-nova-mono ${!primaryCheaper ? 'text-nova-up' : 'text-nova-muted'}`}>{formatExalts(g.altExalts, divineInExalts)}</td>
+                <td className={`px-3 py-2.5 text-right font-nova-mono ${primaryCheaper ? 'text-nova-text' : 'text-nova-muted'}`}>{formatExalts(g.primaryExalts)}</td>
+                <td className={`px-3 py-2.5 text-right font-nova-mono ${!primaryCheaper ? 'text-nova-text' : 'text-nova-muted'}`}>{formatExalts(g.altExalts)}</td>
                 <td className="px-3 py-2.5 text-right">
                   <Badge tone={g.gapPct >= 0.15 ? 'warn' : 'gold'}>{(g.gapPct * 100).toFixed(1)}%</Badge>
                 </td>

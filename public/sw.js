@@ -77,7 +77,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(networkFirst(req, DATA_CACHE))
     return
   }
-  if (SHELL_URLS.includes(url.href) || path.startsWith('icons/')) {
+  if (SHELL_URLS.includes(url.href) || path.startsWith('icons/') || path.startsWith('art/')) {
     event.respondWith(staleWhileRevalidate(req, SHELL_CACHE, event))
   }
 })

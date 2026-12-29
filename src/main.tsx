@@ -1,27 +1,30 @@
-﻿import { StrictMode, lazy, Suspense, useEffect, useState } from 'react'
+import { StrictMode, lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { registerServiceWorker } from './pwa'
 
 /*
- * Two designs share this entry:
- *  - Nova (default): src/designs/nova, hash routes #/ · #/market · #/arbitrage.
- *  - Forge (classic): src/designs/forge, unchanged, picked with ?design=forge.
- * The choice is remembered in localStorage; ?design=nova switches back. Each design (and each Nova page)
- * is its own lazy chunk, so the other design's code and CSS are never loaded.
+ * Designs sharing this entry:
+ *  - Terminal (default): src/designs/terminal, hash routes #/ · #/market · #/arbitrage.
+ *  - Forge (classic): src/designs/forge, unchanged, picked with ?design=forge (remembered).
+ *  - Nova (previous look, to be archived): only with an explicit ?design=nova, never remembered.
+ * ?design=terminal switches back. Each design (and each page) is its own lazy chunk, so another design's
+ * code and CSS are never loaded.
  */
-type Design = 'nova' | 'forge'
+type Design = 'terminal' | 'nova' | 'forge'
 const DESIGN_KEY = 'poe2-design'
 
 function resolveDesign(): Design {
   try {
     const q = new URLSearchParams(window.location.search).get('design')
-    if (q === 'nova' || q === 'forge') {
+    if (q === 'nova') return 'nova'
+    if (q === 'forge' || q === 'terminal') {
       localStorage.setItem(DESIGN_KEY, q)
       return q
     }
-    return localStorage.getItem(DESIGN_KEY) === 'forge' ? 'forge' : 'nova'
+    // A saved 'nova' (old default) now means Terminal.
+    return localStorage.getItem(DESIGN_KEY) === 'forge' ? 'forge' : 'terminal'
   } catch {
-    return 'nova'
+    return 'terminal'
   }
 }
 
@@ -54,7 +57,28 @@ function useHashRoute(): Route {
   return route
 }
 
-/* ------------------------------- Nova ------------------------------- */
+/* ----------------------------- Terminal ----------------------------- */
+
+const TerminalShell = lazy(() => import('./designs/terminal/Shell'))
+const TerminalPages = {
+  appraise: lazy(() => import('./designs/terminal/Appraise')),
+  market: lazy(() => import('./designs/terminal/Market')),
+  arbitrage: lazy(() => import('./designs/terminal/Arbitrage')),
+} satisfies Record<Route, unknown>
+
+function TerminalRoot() {
+  const route = useHashRoute()
+  const Page = TerminalPages[route]
+  return (
+    <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#0e1014' }} />}>
+      <TerminalShell route={route} classicHref={designHref('forge')}>
+        <Page />
+      </TerminalShell>
+    </Suspense>
+  )
+}
+
+/* --------------------- Nova (explicit ?design=nova) ------------------ */
 
 const NovaShell = lazy(() => import('./designs/nova/Shell'))
 const NovaPages = {
@@ -93,7 +117,7 @@ function ForgeRoot() {
         <TabLink href="#" active={!market} label="Appraise" />
         <TabLink href="#market" active={market} label="Market" />
         <a
-          href={designHref('nova')}
+          href={designHref('terminal')}
           className="border-l border-iron px-4 py-2 text-sm font-bold uppercase tracking-wider text-quench transition-colors hover:bg-slag hover:text-ash focus-visible:outline-2 focus-visible:outline-heat"
         >
           New look
@@ -125,5 +149,5 @@ const design = resolveDesign()
 void registerServiceWorker()
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>{design === 'forge' ? <ForgeRoot /> : <NovaRoot />}</StrictMode>,
+  <StrictMode>{design === 'forge' ? <ForgeRoot /> : design === 'nova' ? <NovaRoot /> : <TerminalRoot />}</StrictMode>,
 )

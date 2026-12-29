@@ -1,0 +1,486 @@
+{
+  "nouns": {
+    "bow": "Bow",
+    "shortbow": "Bow",
+    "greatbow": "Bow",
+    "warbow": "Bow",
+    "longbow": "Bow",
+    "crossbow": "Crossbow",
+    "cannon": "Crossbow",
+    "instrument": "Crossbow",
+    "quarterstaff": "Quarterstaff",
+    "staff": "Staff",
+    "oar": "Staff",
+    "wand": "Wand",
+    "fork": "Wand",
+    "sceptre": "Sceptre",
+    "scepter": "Sceptre",
+    "spear": "Spear",
+    "club": "One Hand Mace",
+    "hammer": "One Hand Mace",
+    "mace": "One Hand Mace",
+    "star": "One Hand Mace",
+    "pick": "One Hand Mace",
+    "warpick": "One Hand Mace",
+    "forgehammer": "One Hand Mace",
+    "greatclub": "Two Hand Mace",
+    "greathammer": "Two Hand Mace",
+    "maul": "Two Hand Mace",
+    "greatmace": "Two Hand Mace",
+    "sledge": "Two Hand Mace",
+    "claw": "Claw",
+    "dagger": "Dagger",
+    "flail": "Flail",
+    "sword": "One Hand Sword",
+    "greatsword": "Two Hand Sword",
+    "axe": "One Hand Axe",
+    "hatchet": "One Hand Axe",
+    "greataxe": "Two Hand Axe",
+    "shield": "Shield",
+    "buckler": "Shield",
+    "targe": "Shield",
+    "focus": "Focus",
+    "quiver": "Quiver",
+    "ring": "Ring",
+    "hoop": "Ring",
+    "signet": "Ring",
+    "amulet": "Amulet",
+    "pendant": "Amulet",
+    "talisman": "Amulet",
+    "chain": "Amulet",
+    "belt": "Belt",
+    "sash": "Belt",
+    "obi": "Belt",
+    "vise": "Belt",
+    "stygian": "Belt",
+    "gloves": "Gloves",
+    "gauntlets": "Gloves",
+    "mitts": "Gloves",
+    "bracers": "Gloves",
+    "wraps": "Gloves",
+    "cuffs": "Gloves",
+    "bands": "Gloves",
+    "manchettes": "Gloves",
+    "boots": "Boots",
+    "greaves": "Boots",
+    "shoes": "Boots",
+    "sandals": "Boots",
+    "slippers": "Boots",
+    "sabatons": "Boots",
+    "leggings": "Boots",
+    "cuisses": "Boots",
+    "helm": "Helmet",
+    "helmet": "Helmet",
+    "greathelm": "Helmet",
+    "hood": "Helmet",
+    "mask": "Helmet",
+    "circlet": "Helmet",
+    "crown": "Helmet",
+    "cap": "Helmet",
+    "tiara": "Helmet",
+    "visor": "Helmet",
+    "visage": "Helmet",
+    "burgonet": "Helmet",
+    "bascinet": "Helmet",
+    "coif": "Helmet",
+    "armour": "Body Armour",
+    "armor": "Body Armour",
+    "plate": "Body Armour",
+    "robe": "Body Armour",
+    "vest": "Body Armour",
+    "coat": "Body Armour",
+    "garb": "Body Armour",
+    "mail": "Body Armour",
+    "jacket": "Body Armour",
+    "raiment": "Body Armour",
+    "vestments": "Body Armour",
+    "cuirass": "Body Armour",
+    "brigandine": "Body Armour",
+    "hauberk": "Body Armour",
+    "tunic": "Body Armour",
+    "mantle": "Body Armour",
+    "regalia": "Body Armour",
+    "doublet": "Body Armour",
+    "chainmail": "Body Armour",
+    "flask": "Flask",
+    "charm": "Charm",
+    "jewel": "Jewel",
+    "waystone": "Waystone",
+    "tablet": "Tablet",
+    "relic": "Relic",
+    "ruby": "Jewel",
+    "emerald": "Jewel",
+    "sapphire": "Jewel",
+    "diamond": "Jewel"
+  },
+  "prefixes": [
+    "advanced",
+    "expert",
+    "superior",
+    "exceptional",
+    "runeforged",
+    "runemastered",
+    "synthesised",
+    "corrupted",
+    "normal",
+    "magic",
+    "rare",
+    "unique",
+    "fractured",
+    "mirrored"
+  ],
+  "substrings": [
+    [
+      "waystone",
+      "Waystone"
+    ],
+    [
+      "tablet",
+      "Tablet"
+    ],
+    [
+      "relic",
+      "Relic"
+    ],
+    [
+      "flask",
+      "Flask"
+    ],
+    [
+      "charm",
+      "Charm"
+    ],
+    [
+      "jewel",
+      "Jewel"
+    ],
+    [
+      "quiver",
+      "Quiver"
+    ],
+    [
+      "crossbow",
+      "Crossbow"
+    ],
+    [
+      "quarterstaff",
+      "Quarterstaff"
+    ],
+    [
+      "sceptre",
+      "Sceptre"
+    ],
+    [
+      "focus",
+      "Focus"
+    ],
+    [
+      "buckler",
+      "Shield"
+    ],
+    [
+      "targe",
+      "Shield"
+    ],
+    [
+      "greathelm",
+      "Helmet"
+    ],
+    [
+      "helm",
+      "Helmet"
+    ],
+    [
+      "circlet",
+      "Helmet"
+    ],
+    [
+      "tiara",
+      "Helmet"
+    ],
+    [
+      "crown",
+      "Helmet"
+    ],
+    [
+      "mask",
+      "Helmet"
+    ],
+    [
+      "hood",
+      "Helmet"
+    ],
+    [
+      "shield",
+      "Shield"
+    ],
+    [
+      "gloves",
+      "Gloves"
+    ],
+    [
+      "gauntlet",
+      "Gloves"
+    ],
+    [
+      "mitts",
+      "Gloves"
+    ],
+    [
+      "bracers",
+      "Gloves"
+    ],
+    [
+      "wraps",
+      "Gloves"
+    ],
+    [
+      "cuffs",
+      "Gloves"
+    ],
+    [
+      "boots",
+      "Boots"
+    ],
+    [
+      "greaves",
+      "Boots"
+    ],
+    [
+      "shoes",
+      "Boots"
+    ],
+    [
+      "sandals",
+      "Boots"
+    ],
+    [
+      "slippers",
+      "Boots"
+    ],
+    [
+      "sabatons",
+      "Boots"
+    ],
+    [
+      "leggings",
+      "Boots"
+    ],
+    [
+      "amulet",
+      "Amulet"
+    ],
+    [
+      "talisman",
+      "Amulet"
+    ],
+    [
+      "pendant",
+      "Amulet"
+    ],
+    [
+      "belt",
+      "Belt"
+    ],
+    [
+      "sash",
+      "Belt"
+    ],
+    [
+      "stygian",
+      "Belt"
+    ],
+    [
+      "ring",
+      "Ring"
+    ],
+    [
+      "wand",
+      "Wand"
+    ],
+    [
+      "staff",
+      "Staff"
+    ],
+    [
+      "spear",
+      "Spear"
+    ],
+    [
+      "bow",
+      "Bow"
+    ],
+    [
+      "greatclub",
+      "Two Hand Mace"
+    ],
+    [
+      "greathammer",
+      "Two Hand Mace"
+    ],
+    [
+      "maul",
+      "Two Hand Mace"
+    ],
+    [
+      "mace",
+      "One Hand Mace"
+    ],
+    [
+      "hammer",
+      "One Hand Mace"
+    ],
+    [
+      "club",
+      "One Hand Mace"
+    ],
+    [
+      "dagger",
+      "Dagger"
+    ],
+    [
+      "claw",
+      "Claw"
+    ],
+    [
+      "flail",
+      "Flail"
+    ],
+    [
+      "vestments",
+      "Body Armour"
+    ],
+    [
+      "raiment",
+      "Body Armour"
+    ],
+    [
+      "cuirass",
+      "Body Armour"
+    ],
+    [
+      "brigandine",
+      "Body Armour"
+    ],
+    [
+      "hauberk",
+      "Body Armour"
+    ],
+    [
+      "mantle",
+      "Body Armour"
+    ],
+    [
+      "armour",
+      "Body Armour"
+    ],
+    [
+      "plate",
+      "Body Armour"
+    ],
+    [
+      "robe",
+      "Body Armour"
+    ],
+    [
+      "vest",
+      "Body Armour"
+    ],
+    [
+      "coat",
+      "Body Armour"
+    ],
+    [
+      "garb",
+      "Body Armour"
+    ],
+    [
+      "mail",
+      "Body Armour"
+    ],
+    [
+      "jacket",
+      "Body Armour"
+    ],
+    [
+      "tunic",
+      "Body Armour"
+    ]
+  ],
+  "headers": {
+    "body armours": "Body Armour",
+    "body armour": "Body Armour",
+    "helmets": "Helmet",
+    "helmet": "Helmet",
+    "gloves": "Gloves",
+    "boots": "Boots",
+    "shields": "Shield",
+    "shield": "Shield",
+    "bucklers": "Shield",
+    "buckler": "Shield",
+    "foci": "Focus",
+    "focus": "Focus",
+    "quivers": "Quiver",
+    "quiver": "Quiver",
+    "amulets": "Amulet",
+    "amulet": "Amulet",
+    "talismans": "Amulet",
+    "rings": "Ring",
+    "ring": "Ring",
+    "belts": "Belt",
+    "belt": "Belt",
+    "one hand maces": "One Hand Mace",
+    "one hand mace": "One Hand Mace",
+    "two hand maces": "Two Hand Mace",
+    "two hand mace": "Two Hand Mace",
+    "spears": "Spear",
+    "spear": "Spear",
+    "quarterstaves": "Quarterstaff",
+    "quarterstaffs": "Quarterstaff",
+    "quarterstaff": "Quarterstaff",
+    "warstaves": "Quarterstaff",
+    "bows": "Bow",
+    "bow": "Bow",
+    "crossbows": "Crossbow",
+    "crossbow": "Crossbow",
+    "wands": "Wand",
+    "wand": "Wand",
+    "staves": "Staff",
+    "staffs": "Staff",
+    "staff": "Staff",
+    "sceptres": "Sceptre",
+    "sceptre": "Sceptre",
+    "claws": "Claw",
+    "claw": "Claw",
+    "daggers": "Dagger",
+    "dagger": "Dagger",
+    "one hand swords": "One Hand Sword",
+    "one hand sword": "One Hand Sword",
+    "two hand swords": "Two Hand Sword",
+    "two hand sword": "Two Hand Sword",
+    "one hand axes": "One Hand Axe",
+    "one hand axe": "One Hand Axe",
+    "two hand axes": "Two Hand Axe",
+    "two hand axe": "Two Hand Axe",
+    "flails": "Flail",
+    "flail": "Flail",
+    "jewels": "Jewel",
+    "jewel": "Jewel",
+    "abyss jewels": "Jewel",
+    "charms": "Charm",
+    "charm": "Charm",
+    "life flasks": "Flask",
+    "mana flasks": "Flask",
+    "flasks": "Flask",
+    "flask": "Flask",
+    "waystones": "Waystone",
+    "waystone": "Waystone",
+    "maps": "Waystone",
+    "tablet": "Tablet",
+    "tablets": "Tablet",
+    "precursor tablet": "Tablet",
+    "precursor tablets": "Tablet",
+    "relics": "Relic",
+    "relic": "Relic"
+  }
+}

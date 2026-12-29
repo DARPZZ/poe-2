@@ -1,0 +1,25 @@
+name: Windows desktop
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/**'
+      - 'Cargo.*'
+      - 'build-desktop.ps1'
+      - '.github/workflows/desktop.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --component rustfmt
+      - run: cargo +stable-x86_64-pc-windows-msvc fmt --check
+      - run: ./build-desktop.ps1 -Test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: poe2-appraiser-windows-x64
+          path: target/release/poe2-appraiser.exe
+          if-no-files-found: error

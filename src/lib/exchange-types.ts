@@ -3,9 +3,9 @@
 
 /**
  * One direct trade on the in-game currency exchange: give `from`, receive `to`.
- * `rate` = how many `to` you get for ONE `from` at the current market (after the exchange's own spread
- * as reported by the source). `volume` = traded amount of `from` over the source's window (liquidity),
- * when known.
+ * `rate` is the historical average amount of `to` per `from`. The two directions are reciprocal
+ * estimates. The snapshot contains neither bid/ask quotes nor current stock.
+ * `volume` is the amount of `from` traded over the source's window, when known.
  */
 export interface ExchangePair {
   from: string // currency id, same ids as PriceSnapshot.exalts

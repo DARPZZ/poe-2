@@ -122,13 +122,11 @@ describe('findLoops', () => {
     const [l] = findLoops(snap(withReverse(pairs)), { feePerTrade: 0 })
     // chaos leg: 210 chaos / 21 chaos-per-divine = 10 divines; annul leg: 1000 / 10.5 = 95
     expect(l.bottleneckVolume).toBeCloseTo(10, 10)
-    expect(l.startAmountHint).toBeCloseTo(1, 10)
     expect(l.legs[1].volume).toBe(210)
 
-    // No volume data -> no hint.
+    // No volume data -> no bottleneck estimate.
     const [nv] = findLoops(snap(withReverse(LOOP3)))
     expect(nv.bottleneckVolume).toBeUndefined()
-    expect(nv.startAmountHint).toBeUndefined()
   })
 
   it('drops legs below minVolume (legs without volume are kept)', () => {
@@ -189,17 +187,18 @@ describe('describeLoop', () => {
     const [l] = findLoops(snap(withReverse(LOOP3)), { feePerTrade: 0 })
     expect(describeLoop(l)).toEqual([
       'Trade 1 Divine Orb for 21 Chaos Orb',
-      'Trade 21 Chaos Orb for 10.5 Orb of Annulment',
-      'Trade 10.5 Orb of Annulment for 1.05 Divine Orb',
-      'You end with 1.05 Divine Orb (+5.0%)',
+      'Trade 20 Chaos Orb for 10 Orb of Annulment (keep 1 Chaos Orb)',
+      'Trade 10 Orb of Annulment for 1 Divine Orb',
+      'Estimated return 1 Divine Orb (0, 0.00%)',
     ])
-    expect(describeLoop(l, 10).at(-1)).toBe('You end with 10.5 Divine Orb (+5.0%)')
+    expect(describeLoop(l, 10).at(-1)).toBe('Estimated return 10 Divine Orb (0, 0.00%)')
+    expect(describeLoop(l, 20).at(-1)).toBe('Estimated return 21 Divine Orb (+1, +5.00%)')
   })
 
   it('applies the fee in the amounts', () => {
     const [l] = findLoops(snap(withReverse(LOOP3)))
-    const last = describeLoop(l).at(-1)!
-    expect(last).toBe(`You end with 1.03 Divine Orb (+${(l.profitPct * 100).toFixed(1)}%)`)
+    expect(describeLoop(l)).toEqual([])
+    expect(describeLoop(l, 20).at(-1)).toBe('Estimated return 20 Divine Orb (0, 0.00%)')
   })
 })
 
@@ -256,6 +255,7 @@ describe('crossSourceGaps', () => {
     )
     const gaps = crossSourceGaps(prices, s)
     expect(gaps.map((g) => g.id)).toEqual([C, A])
+    expect(crossSourceGaps(undefined, s)).toEqual(gaps)
     expect(gaps[0].primaryExalts).toBe(18)
     expect(gaps[1].primaryExalts).toBeCloseTo(40, 10)
   })
